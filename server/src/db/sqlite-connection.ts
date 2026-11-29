@@ -49,6 +49,29 @@ function readJournalMode(database: DatabaseSync): string {
   return (row?.journal_mode ?? 'unknown').toLowerCase();
 }
 
+/**
+ * Switches a file-backed database to WAL, if it can.
+ *
+ * WAL is best-effort. A database that another connection holds open with a
+ * write transaction - a second Foldergram process, the migration runner, or a
+ * database viewer that writes - cannot change its journal mode while that
+ * lock is held, and the statement fails with `database is locked`.
+ *
+ * The failure must not stop the server from starting. The database stays
+ * usable in the journal mode it already has, and the caller reports the mode
+ * that was resolved instead of assuming WAL.
+ */
+function tryEnableWal(database: DatabaseSync): string {
+  try {
+    const row = database.prepare('PRAGMA journal_mode = WAL').get() as JournalModePragmaRow | undefined;
+    return (row?.journal_mode ?? readJournalMode(database)).toLowerCase();
+  } catch {
+    // The database is locked, or the filesystem refuses the switch. Either
+    // way the connection stays usable in the mode it had.
+    return readJournalMode(database);
+  }
+}
+
 export function checkpointSqliteWal(database: DatabaseSync): SqliteWalCheckpointResult | null {
   if (readJournalMode(database) !== 'wal') {
     return null;
@@ -77,8 +100,7 @@ export function configureSqliteConnection(
 
   let journalMode: string;
   if (options.fileBacked) {
-    const row = database.prepare('PRAGMA journal_mode = WAL').get() as JournalModePragmaRow | undefined;
-    journalMode = (row?.journal_mode ?? readJournalMode(database)).toLowerCase();
+    journalMode = tryEnableWal(database);
     if (journalMode === 'wal') {
       database.exec('PRAGMA synchronous = NORMAL');
     }

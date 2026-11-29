@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { Worker } from 'node:worker_threads';
 
 import { afterEach, describe, expect, it } from 'vitest';
@@ -195,6 +196,51 @@ describe('sqlite connection policy', () => {
       expect(database.prepare('SELECT COUNT(*) AS count FROM lock_probe').get()).toEqual({ count: 1 });
     } finally {
       database.close();
+      await worker.terminate();
+    }
+  });
+
+  it('opens a database that another connection holds open and keeps the mode it found', async () => {
+    const tempRoot = await createTempDirectory();
+    const databasePath = path.join(tempRoot, 'gallery.sqlite');
+
+    // A plain connection leaves the file in the rollback journal mode, so the
+    // policy has to switch it to WAL while the lock worker holds the database.
+    const setup = new DatabaseSync(databasePath);
+    setup.exec('CREATE TABLE lock_probe (id INTEGER PRIMARY KEY AUTOINCREMENT, value TEXT NOT NULL)');
+    setup.close();
+
+    const { worker } = startLockWorker(databasePath, 900);
+
+    try {
+      await acquireWorkerLock(worker);
+
+      let observedPolicy: SqliteConnectionPolicy | undefined;
+      const database = openSqliteDatabase(databasePath, {
+        busyTimeoutMs: 200,
+        onConfigured: (policy) => {
+          observedPolicy = policy;
+        }
+      });
+
+      try {
+        // The switch could not happen while the other connection held the
+        // database, so the connection stays in the mode it found and reports
+        // it instead of failing to open.
+        expect(observedPolicy).toMatchObject({
+          fileBacked: true,
+          foreignKeys: true,
+          busyTimeoutMs: 200,
+          journalMode: 'delete'
+        });
+
+        await waitForWorkerMessage(worker, 'released');
+        database.prepare('INSERT INTO lock_probe(value) VALUES (?)').run('written-after-release');
+        expect(database.prepare('SELECT COUNT(*) AS count FROM lock_probe').get()).toEqual({ count: 1 });
+      } finally {
+        database.close();
+      }
+    } finally {
       await worker.terminate();
     }
   });
