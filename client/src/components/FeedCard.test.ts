@@ -637,6 +637,17 @@ describe('FeedCard', () => {
 
     expect(originalLink.attributes('href')).toBe('/api/originals/807');
     expect(originalLink.attributes('title')).toBe('Open original file');
+
+    useAppStore().$patch({ stats: { scan: { isScanning: false }, preferences: { allowDownloads: false } } });
+    await flushPromises();
+    expect(wrapper.find('a[aria-label="Download original file"]').exists()).toBe(false);
+    expect(wrapper.get('a[aria-label="Open original file"]').attributes('href')).toBe('/api/originals/807');
+
+    useAppStore().$patch({ stats: { scan: { isScanning: false }, preferences: { allowDownloads: true } } });
+    await flushPromises();
+    expect(wrapper.get('a[aria-label="Download original file"]').attributes('href')).toBe('/api/originals/807?download=1');
+    await wrapper.setProps({ item: { ...wrapper.props('item'), originalDownloadsAllowed: false } });
+    expect(wrapper.find('a[aria-label="Download original file"]').exists()).toBe(false);
   });
 
   it('falls back to a readable filename when the caption is not customized', () => {

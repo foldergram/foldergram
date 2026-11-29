@@ -455,6 +455,11 @@
         "enabledDescription": "Der bisherige Modus ist aktiv. carousels-Ordner bleiben normale App-Ordner.",
         "disabledDescription": "Der reservierte Karussell-Modus ist aktiv. Jeder direkte Unterordner von AppFolder/carousels wird zu einem Beitrag."
       },
+      "allowDownloads": {
+        "label": "Download-Schaltflächen anzeigen",
+        "toggleLabel": "Download-Schaltflächen umschalten",
+        "description": "Schaltflächen zum Herunterladen von Originalbildern und -videos anzeigen. Das Ausblenden dieser Schaltflächen sperrt weder den Zugriff auf Originaldateien noch verhindert es das Kopieren von Medien."
+      },
       "excludedFolders": {
         "label": "Ausgeschlossene Quellordner",
         "description": "Überspringt passende Ordner überall anhand des Namens oder des exakten relativen Pfads unter dem Galerie-Stammverzeichnis. Versteckte Pfade und von der App verwalteter Speicher bleiben automatisch ausgeschlossen.",
@@ -505,11 +510,13 @@
         "reelsSaved": "Reels öffnet jetzt mit {label}.",
         "folderOrderSaved": "App-Ordner öffnen jetzt mit {label}.",
         "nestedFolderTitleSaved": "Verschachtelte App-Ordner verwenden jetzt {label}.",
+        "allowDownloadsSaved": "Die Sichtbarkeit der Download-Schaltflächen wurde gespeichert.",
         "parts": {
           "appLanguage": "App-Sprache",
           "excludedFolders": "ausgeschlossene Ordner",
           "storiesFolderHandling": "Behandlung der stories-Ordner",
           "carouselsFolderHandling": "Behandlung der carousels-Ordner",
+          "allowDownloads": "Download-Schaltflächen",
           "homeFeedDefault": "Standard des Start-Feeds",
           "reelsFeedDefault": "Standard des Reels-Feeds",
           "appFolderOrder": "Reihenfolge in App-Ordnern",

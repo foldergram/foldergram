@@ -64,7 +64,8 @@ function createAppStatus(
       defaultFolderImageOrder,
       nestedFolderTitleFormat: 'folder',
       treatStoriesAsFolders: false,
-      treatCarouselsAsFolders: false
+      treatCarouselsAsFolders: false,
+      allowDownloads: true
     },
     storiesMigration: {
       hasLegacyStoriesCandidates: false,
@@ -407,10 +408,9 @@ describe('SettingsView', () => {
 
     await openGeneralSettingsSidebarTab(wrapper);
 
-    appStore.$patch({
-      loadingStats: false,
-      stats: createAppStatus('recent', 'random', 'oldest')
-    });
+    const loadedStatus = createAppStatus('recent', 'random', 'oldest');
+    loadedStatus.preferences.allowDownloads = false;
+    appStore.$patch({ loadingStats: false, stats: loadedStatus });
 
     await flushPromises();
 
@@ -418,6 +418,8 @@ describe('SettingsView', () => {
     expect(homeButton?.text()).toContain('Recent');
     expect(reelsButton?.text()).toContain('Random');
     expect(folderButton?.text()).toContain('Oldest First');
+    const downloadToggle = wrapper.findAll('button[role="switch"]').find(button => button.text() === 'Toggle download buttons')!;
+    expect(downloadToggle.attributes('aria-checked')).toBe('false');
 
     const saveButton = wrapper
       .findAll('button')
@@ -618,6 +620,76 @@ describe('SettingsView', () => {
     await flushPromises();
 
     expect(wrapper.text()).not.toContain('Places from photo GPS data');
+  });
+
+  it('keeps download visibility and unrelated edits pending until Save changes', async () => {
+    const appStore = useAppStore();
+    appStore.$patch({ stats: createAppStatus() });
+    vi.spyOn(appStore, 'fetchStats').mockResolvedValue();
+    const updatedStats = createAppStats();
+    updatedStats.preferences.allowDownloads = false;
+    const updateDownloads = vi.spyOn(galleryApi, 'updateAllowDownloads').mockResolvedValue(updatedStats);
+    const updateReels = vi.spyOn(galleryApi, 'updateReelsFeedDefault').mockResolvedValue({ defaultMode: 'recommended' });
+    const updateExcluded = vi.spyOn(galleryApi, 'updateExcludedFolders');
+    const wrapper = mountSettingsView();
+    await flushPromises();
+    await openGeneralSettingsSidebarTab(wrapper);
+
+    const [, reelsButton] = wrapper.findAll('button[aria-expanded]');
+    await reelsButton!.trigger('click');
+    await wrapper.findAll('button').find(button => button.text().includes('Recommended'))!.trigger('click');
+    const toggle = wrapper.findAll('button[role="switch"]').find(button => button.text() === 'Toggle download buttons')!;
+    await toggle.trigger('click');
+    await flushPromises();
+
+    expect(toggle.attributes('aria-checked')).toBe('false');
+    expect(appStore.allowDownloads).toBe(true);
+    expect(updateDownloads).not.toHaveBeenCalled();
+    expect(updateReels).not.toHaveBeenCalled();
+    expect(updateExcluded).not.toHaveBeenCalled();
+
+    await wrapper.findAll('button').find(button => button.text() === 'Save changes')!.trigger('click');
+    await flushPromises();
+    expect(updateDownloads).toHaveBeenCalledExactlyOnceWith(false);
+    expect(updateReels).toHaveBeenCalledExactlyOnceWith('recommended');
+    expect(updateExcluded).not.toHaveBeenCalled();
+    expect(appStore.allowDownloads).toBe(false);
+    expect(wrapper.text()).toContain('App-wide defaults were updated.');
+    wrapper.unmount();
+  });
+
+  it('saves download visibility explicitly and keeps a failed change available for retry', async () => {
+    const appStore = useAppStore();
+    appStore.$patch({ stats: createAppStatus() });
+    vi.spyOn(appStore, 'fetchStats').mockImplementation(async () => {
+      appStore.stats = createAppStatus();
+    });
+    const updatedStats = createAppStats();
+    updatedStats.preferences.allowDownloads = false;
+    const updateDownloads = vi.spyOn(galleryApi, 'updateAllowDownloads')
+      .mockRejectedValueOnce(new Error('Could not save download visibility.'))
+      .mockResolvedValueOnce(updatedStats);
+    const wrapper = mountSettingsView();
+    await flushPromises();
+    await openGeneralSettingsSidebarTab(wrapper);
+    const toggle = wrapper.findAll('button[role="switch"]').find(button => button.text() === 'Toggle download buttons')!;
+    await toggle.trigger('click');
+    await wrapper.findAll('button').find(button => button.text() === 'Save changes')!.trigger('click');
+    await flushPromises();
+
+    expect(wrapper.text()).toContain('Could not save download visibility.');
+    expect(appStore.allowDownloads).toBe(true);
+    expect(toggle.attributes('aria-checked')).toBe('false');
+    const retry = wrapper.findAll('button').find(button => button.text() === 'Save changes')!;
+    expect(retry.attributes('disabled')).toBeUndefined();
+
+    vi.mocked(appStore.fetchStats).mockResolvedValue();
+    await retry.trigger('click');
+    await flushPromises();
+    expect(updateDownloads).toHaveBeenCalledTimes(2);
+    expect(appStore.allowDownloads).toBe(false);
+    expect(wrapper.text()).toContain('Download button visibility was saved.');
+    wrapper.unmount();
   });
 
   it('saves the reels default from the general settings card', async () => {

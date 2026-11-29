@@ -312,6 +312,71 @@ test('suggested folders is absent from General Settings and available in More fo
   await expect(page).toHaveURL('/settings#general');
 });
 
+for (const theme of ['light', 'dark'] as const) {
+  for (const width of [1280, 390]) {
+    test(`download buttons save explicitly and stay hidden at ${width}px in ${theme} mode`, async ({ page }) => {
+      await mockGallery(page, theme);
+      await page.setViewportSize({ width, height: 800 });
+      await page.route('**/api/auth/status', route => route.fulfill({ json: adminAuthStatus }));
+      const preferences = {
+        defaultLocale: 'en', defaultHomeFeedMode: 'recent', defaultReelsFeedMode: 'random',
+        defaultFolderImageOrder: 'newest', nestedFolderTitleFormat: 'folder',
+        treatStoriesAsFolders: false, treatCarouselsAsFolders: false, allowDownloads: true
+      };
+      const stats = {
+        folders: 1, indexedImages: 1, indexedVideos: 0,
+        scan: { isScanning: false, lastCompletedScan: { id: 1 } },
+        storage: { available: true, reason: null },
+        libraryIndex: { rebuildRequired: false, reason: null, ignoredRootMediaCount: 0 },
+        preferences,
+        storiesMigration: { decisionPending: false },
+        carouselsMigration: { decisionPending: false, reconciliationPending: false },
+        excludedFolders: { customExcludedFolders: [], envExcludedFolders: [], effectiveExcludedFolders: [] }
+      };
+      await page.route('**/api/status', route => route.fulfill({ json: stats }));
+      await page.route('**/api/admin/stats', route => route.fulfill({ json: stats }));
+      await page.route('**/api/places/status', route => route.fulfill({ json: { prepared: false } }));
+      const writes: string[] = [];
+      await page.route('**/api/admin/settings/**', async route => {
+        const request = route.request();
+        const pathname = new URL(request.url()).pathname;
+        writes.push(pathname);
+        expect(request.method()).toBe('PUT');
+        expect(request.headers()['x-foldergram-intent']).toBe('1');
+        expect(pathname).toBe('/api/admin/settings/allow-downloads');
+        expect(request.postDataJSON()).toEqual({ allowDownloads: false });
+        preferences.allowDownloads = false;
+        await route.fulfill({ json: stats });
+      });
+
+      await page.goto('/settings#general');
+      const toggle = page.getByRole('switch', { name: 'Toggle download buttons', exact: true });
+      await expect(toggle).toHaveAttribute('aria-checked', 'true');
+      await toggle.press('Space');
+      await expect(toggle).toHaveAttribute('aria-checked', 'false');
+      await expect(page.getByRole('button', { name: 'Save changes', exact: true })).toBeEnabled();
+      expect(writes).toEqual([]);
+      await toggle.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: test.info().outputPath(`download-buttons-${width}-${theme}.png`) });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await page.getByRole('button', { name: 'Save changes', exact: true }).click();
+      await expect(page.getByText('Download button visibility was saved.', { exact: true })).toBeVisible();
+      expect(writes).toEqual(['/api/admin/settings/allow-downloads']);
+
+      await page.reload();
+      await expect(toggle).toHaveAttribute('aria-checked', 'false');
+      await page.goto('/');
+      await expect(page.locator('main article').first()).toBeVisible();
+      await expect(page.getByRole('link', { name: 'Download original file', exact: true })).toHaveCount(0);
+      await expect(page.getByRole('link', { name: 'Open original file', exact: true })).toHaveAttribute('href', '/api/originals/1');
+      await page.goto('/post/1');
+      await expect(page.locator('.viewer')).toBeVisible();
+      await expect(page.getByRole('link', { name: 'Download original file', exact: true })).toHaveCount(0);
+      await expect(page.getByRole('link', { name: 'Open original file', exact: true })).toHaveAttribute('href', '/api/originals/1');
+    });
+  }
+}
+
 async function mockPortraitFeed(page: Page, width = 600, height = 3000) {
   const clip = Buffer.from(await readFile(new URL('./fixtures/tall-feed-video.mp4.base64', import.meta.url), 'utf8'), 'base64');
   await page.route('**/previews/tall-feed-video.mp4', route => {

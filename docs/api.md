@@ -868,6 +868,7 @@ Notable fields:
 | `preferences.defaultFolderImageOrder` | Current app-wide default order used for folder grids and folder detail navigation. |
 | `preferences.treatStoriesAsFolders` | Whether folders literally named `stories` are treated as ordinary app folders instead of reserved story sources. |
 | `preferences.treatCarouselsAsFolders` | Whether folders literally named `carousels` are treated as ordinary app folders instead of reserved carousel sources. |
+| `preferences.allowDownloads` | Whether the app shows original-file download buttons. Defaults to `true`; this is not an original-file access control. |
 | `storiesMigration` | Migration hint with `hasLegacyStoriesCandidates` and `decisionPending`. |
 | `carouselsMigration` | Carousel migration state with `hasLegacyCarouselsCandidates`, `decisionPending`, and `reconciliationPending`. The last field remains true until a successful full scan applies the saved Carousel folder mode. |
 
@@ -1204,6 +1205,28 @@ Notes:
 - changing viewer access invalidates older sessions
 - `mode=public` enables anonymous browsing immediately
 - anonymous public sessions use local browser favorites and collections instead of shared `/api/likes` and `/api/collections`
+
+### `PUT /api/admin/settings/allow-downloads`
+
+Sets the app-wide visibility of original-file download buttons. Requires admin
+access and the mutation intent header; public demo mode rejects updates.
+
+Body:
+
+```json
+{
+  "allowDownloads": false
+}
+```
+
+`allowDownloads` must be a boolean. Success returns `200 OK` with the updated
+admin stats payload, including `preferences.allowDownloads`. The default is
+`true`, and the value persists in SQLite as `library.allow_downloads`. No scan
+or restart is needed.
+
+This preference only hides buttons. It does not change original-file delivery
+(including `download=1`), viewing, playback, source restrictions, or folder-share
+permissions. Both `/api/status` and `/api/admin/stats` include the saved value.
 
 ### `PUT /api/admin/settings/home-feed-default`
 

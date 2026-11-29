@@ -98,6 +98,19 @@ cached video. Playback responses use `private, no-store` with `Vary: Cookie`.
 Public viewer and demo modes can open and release playback sessions for videos
 they're allowed to watch. Preview cleanup requires admin access.
 
+## Download button visibility
+
+**Show download buttons** in **Settings → General Settings** is a presentation
+preference, enabled by default. Turning it off hides download buttons in the
+Home feed, post viewer, Reels, and stories. It does not revoke original-file
+access, block `GET /api/originals/:id?download=1`, hide **Open original file**,
+or prevent copying media that the browser can display or play.
+
+The preference can only be changed by an admin (or while password protection is
+disabled). Existing authentication, source restrictions, and folder-share grants
+continue to control media access. Do not use this setting as protection against
+downloading or as a reason to expose sensitive originals.
+
 ## Mutation protection
 
 All mutating API routes pass through `requireTrustedMutationRequest`.

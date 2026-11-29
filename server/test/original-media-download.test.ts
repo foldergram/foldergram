@@ -12,7 +12,7 @@ import {
   getPreviewRelativePath,
   getThumbnailRelativePath
 } from '../src/utils/image-utils.js';
-import { LIBRARY_REBUILD_REQUIRED_SETTING_KEY } from '../src/constants/app-setting-keys.js';
+import { ALLOW_DOWNLOADS_SETTING_KEY, LIBRARY_REBUILD_REQUIRED_SETTING_KEY } from '../src/constants/app-setting-keys.js';
 
 type ApiModule = typeof import('../src/routes/api.js');
 type EnvModule = typeof import('../src/config/env.js');
@@ -104,7 +104,8 @@ describe.sequential('original media route download behavior', () => {
     expect(response.status).not.toHaveBeenCalled();
   });
 
-  it('downloads the original file as an attachment when download=1 is provided', async () => {
+  it.each([true, false])('serves download attachments when download button visibility is %s', async (allowDownloads) => {
+    appSettingsRepository.set(ALLOW_DOWNLOADS_SETTING_KEY, String(allowDownloads));
     const folder = folderRepository.upsert({ slug: 'album-download', name: 'Album Download', folderPath: 'album-download' });
     const image = await createIndexedMedia(folder, 'snow day.jpg', 2_000, 'preview');
     const handler = getRouteHandler('/originals/:id', 'get');
