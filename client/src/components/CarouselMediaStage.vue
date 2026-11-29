@@ -1,7 +1,7 @@
 <template>
   <div
-    class="relative h-full w-full overflow-hidden bg-surface-alt outline-none select-none"
-    :style="{ aspectRatio }"
+    class="relative h-full w-full min-h-0 min-w-0 overflow-hidden bg-surface-alt outline-none select-none"
+    :style="{ aspectRatio: fitContainer ? 'auto' : aspectRatio }"
     role="group"
     aria-roledescription="carousel"
     :aria-label="t('post.carousel.label', { count: items.length })"
@@ -17,23 +17,26 @@
         v-if="item.mediaType === 'video' && index === activeIndex"
         class="h-full w-full object-contain bg-black"
         :src="item.previewUrl"
+        :playback-url="item.videoPlaybackUrl"
         :original-url="item.originalUrl"
         :playback-strategy="item.playbackStrategy"
+        :video-playback-source="item.videoPlaybackSource"
         :width="item.width"
         :height="item.height"
         :poster="item.thumbnailUrl"
         :alt="item.filename"
         :muted="appStore.videoMuted"
         :autoplay="autoplay"
+        :stream-on-play="streamOnPlay"
         variant="viewer"
-        @autoplay-muted="appStore.setVideoMuted(true)"
-        @toggle-mute="appStore.setVideoMuted(!appStore.videoMuted)"
+        @mute-change="appStore.setVideoMuted"
       />
       <ResilientImage
         v-else-if="index === activeIndex"
         class="h-full w-full object-contain"
         :src="item.isAnimated ? item.previewUrl : (preferPreview ? item.previewUrl : item.thumbnailUrl)"
-        :fallback-src="item.originalUrl"
+        :fallback-src="getImageViewingFallback(item)"
+        :show-retry="needsWebpViewing(item)"
         :alt="item.filename"
         :width="item.width"
         :height="item.height"
@@ -92,6 +95,7 @@ import { useI18n } from 'vue-i18n';
 
 import type { PostMediaItem } from '../types/api';
 import { useAppStore } from '../stores/app';
+import { getImageViewingFallback, needsWebpViewing } from '../utils/original-media';
 import ResilientImage from './ResilientImage.vue';
 import VideoMediaPlayer from './VideoMediaPlayer.vue';
 
@@ -104,6 +108,8 @@ const props = withDefaults(
     loading?: 'eager' | 'lazy';
     muted?: boolean;
     autoplay?: boolean;
+    streamOnPlay?: boolean;
+    fitContainer?: boolean;
   }>(),
   {
     modelValue: 0,
@@ -111,7 +117,8 @@ const props = withDefaults(
     retryWhile: false,
     loading: 'lazy',
     muted: true,
-    autoplay: false
+    autoplay: false,
+    fitContainer: false
   }
 );
 

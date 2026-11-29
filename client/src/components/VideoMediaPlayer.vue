@@ -10,21 +10,31 @@
       ref="playerElement"
       class="video-media-player__player h-full w-full object-contain"
       :class="`video-media-player__player--${variant}`"
-      :src.prop="computedSource"
+      :src.prop="streaming.source.value ?? computedSource"
       :title.prop="title || alt || ''"
       :fullscreenOrientation.prop="'none'"
       :playsInline.prop="playsinline"
       :muted.prop="muted"
-      :autoPlay.prop="autoplay"
+      :storage.prop="videoMuteStorage"
+      :autoPlay.prop="autoplay && !streaming.source.value"
       :loop.prop="loop"
       :load="load"
       :preload="preload"
       @fullscreen-change="handleFullscreenChange"
       @auto-play-fail="handleAutoplayFail"
+      @media-mute-request="emit('mute-change', true)"
+      @media-unmute-request="emit('mute-change', false)"
+      @media-volume-change-request="emit('mute-change', $event.detail === 0)"
     >
-      <media-provider />
+      <media-provider :loaders.prop="streaming.loaders" />
+      <LocalVideoFeedback
+        v-if="streaming.source.value"
+        :poster="poster"
+        :state="streaming.state.value"
+        @retry="streaming.play"
+      />
       <media-poster
-        v-if="poster"
+        v-else-if="poster"
         class="video-media-player__poster"
         :src.prop="poster"
         :alt.prop="alt || title || ''"
@@ -59,7 +69,6 @@
               class="video-media-player__control"
               :aria-label="t('post.viewer.toggleSound')"
               data-swipe-ignore="true"
-              @click.stop="handleMuteClick"
             >
               <span
                 class="video-media-player__control-icon video-media-player__mute-icon video-media-player__mute-icon--on i-fluent-speaker-2-16-regular"
@@ -110,7 +119,7 @@
     </media-player>
 
     <div
-      v-if="showPausedIndicator"
+      v-if="showPausedIndicator && !streaming.state.value.pending && !streaming.state.value.failed"
       class="video-media-player__pause-indicator absolute inset-0 m-auto flex h-14 w-14 items-center justify-center rounded-full bg-black/60 text-white pointer-events-none transition-opacity"
       aria-hidden="true"
     >
@@ -120,19 +129,25 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { MediaPlayerElement } from 'vidstack/elements';
 import type { MediaFullscreenChangeEvent, MediaLoadingStrategy, PlayerSrc } from 'vidstack';
 
+import { useNativeVideoMuteSync } from '../composables/useNativeVideoMuteSync';
+import { useLocalVideoPlayback } from '../composables/useLocalVideoPlayback';
 import { videoPreviewWouldDownscale } from '../utils/media';
+import { applyVideoMutePreference, createVideoMuteStorage } from '../utils/video-mute';
 import VideoProgressFooter from './VideoProgressFooter.vue';
+import LocalVideoFeedback from './LocalVideoFeedback.vue';
 
 const props = withDefaults(
   defineProps<{
     src: string | PlayerSrc;
+    playbackUrl?: string;
     originalUrl?: string;
     playbackStrategy?: 'preview' | 'original' | null;
+    videoPlaybackSource?: 'original' | 'preview' | null;
     width?: number | null;
     height?: number | null;
     poster?: string;
@@ -146,11 +161,13 @@ const props = withDefaults(
     preload?: 'none' | 'metadata' | 'auto';
     variant?: 'feed' | 'viewer';
     showControls?: boolean;
+    streamOnPlay?: boolean;
     timeLabel?: string;
   }>(),
   {
     originalUrl: '',
     playbackStrategy: null,
+    videoPlaybackSource: null,
     width: null,
     height: null,
     poster: '',
@@ -169,8 +186,7 @@ const props = withDefaults(
 );
 
 const emit = defineEmits<{
-  'toggle-mute': [];
-  'autoplay-muted': [];
+  'mute-change': [muted: boolean];
   'toggle-hd': [isHd: boolean];
   'toggle-playback': [];
   'fullscreen-change': [isFullscreen: boolean];
@@ -179,12 +195,20 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
+const videoMuteStorage = createVideoMuteStorage(() => props.muted);
 const playerElement = ref<MediaPlayerElement | null>(null);
+useNativeVideoMuteSync(playerElement, () => props.muted, (muted) => emit('mute-change', muted));
 const durationSec = ref(0);
 const currentTimeSec = ref(0);
 const isPaused = ref(false);
 const showPausedIndicator = ref(false);
 const isHd = ref(false);
+const streaming = useLocalVideoPlayback(() => props.playbackUrl, {
+  active: props.streamOnPlay ? () => true : undefined,
+  loadOnPlay: props.streamOnPlay,
+  autoplay: () => props.autoplay, original: () => isHd.value,
+  onAutoplayBlocked: handleAutoplayFail
+});
 let pendingRestoreState: { currentTime: number; wasPaused: boolean } | null = null;
 let hidePausedTimer: NodeJS.Timeout | null = null;
 let removeEventListeners: (() => void) | null = null;
@@ -192,6 +216,7 @@ let removeEventListeners: (() => void) | null = null;
 const hasHdOption = computed(() => {
   return (
     props.playbackStrategy === 'original' &&
+    props.videoPlaybackSource !== 'original' &&
     Boolean(props.originalUrl) &&
     videoPreviewWouldDownscale(props.width, props.height)
   );
@@ -243,23 +268,18 @@ function handleFullscreenChange(event: MediaFullscreenChangeEvent) {
   emit('fullscreen-change', Boolean(event.detail));
 }
 
-function handleMuteClick() {
-  emit('toggle-mute');
-}
-
-async function handleAutoplayFail() {
-  const player = playerElement.value;
-  if (!player || !props.autoplay || props.muted) return;
-
-  // Browsers commonly reject audible autoplay. Keep carousel playback automatic
-  // by retrying muted and persist that state through the owning app store.
-  player.muted = true;
-  emit('autoplay-muted');
-  await nextTick();
-  await player.play().catch(() => {});
+function handleAutoplayFail() {
+  // A blocked autoplay attempt must not change the user's sound preference.
+  isPaused.value = true;
+  showPausedIndicator.value = true;
 }
 
 async function toggleHd() {
+  if (props.playbackUrl) {
+    isHd.value = !isHd.value;
+    emit('toggle-hd', isHd.value);
+    return;
+  }
   const player = playerElement.value;
   const current = player?.currentTime ?? 0;
   const wasPaused = player?.paused ?? true;
@@ -301,7 +321,8 @@ async function togglePlayback() {
   if (!player) return;
 
   if (player.paused) {
-    await player.play().catch(() => {});
+    if (streaming.source.value) await streaming.play();
+    else await player.play().catch(() => {});
     isPaused.value = false;
     showPausedIndicator.value = false;
     if (hidePausedTimer) clearTimeout(hidePausedTimer);
@@ -395,6 +416,10 @@ watch(basePreviewUrl, () => {
 watch(playerElement, () => {
   if (removeEventListeners) removeEventListeners();
   setupListeners();
+});
+
+watch([playerElement, () => props.muted], ([player, muted]) => {
+  if (player) applyVideoMutePreference(player, muted);
 });
 
 defineExpose({

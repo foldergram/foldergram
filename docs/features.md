@@ -1,15 +1,16 @@
 ---
 title: Features
-description: Verified product features and UI behaviors in the current Foldergram app.
+description: Browse your library, organize posts, play videos, and share selected folders.
 ---
 
 # Features
 
-This page documents what the current repository actually implements.
+Explore the main views and controls in Foldergram. For first-time setup, start
+with [Quick Start](./quick-start.md).
 
 ## Home
 
-The home view is the primary feed surface.
+Home shows posts from your enabled sources in a scrollable feed.
 
 It includes:
 
@@ -25,13 +26,48 @@ It includes:
 - desktop recommendations for folders based on recency, likes, and recent navigation
 - infinite loading for feed pagination
 
+Feed videos pause when they scroll out of view, stopping their audio as well.
+Fullscreen playback continues until you exit fullscreen; scrolling then follows
+the same visibility rules without changing your saved sound preference.
+
+The desktop recommendations sidebar scrolls with the feed.
+The Moments or Highlights rail shares the feed's center line. Desktop navigation
+and folder shortcuts are vertically centered between the logo and the More menu.
+Portrait windows use the centered feed layout without the recommendations sidebar.
+
+**More → Display preferences** lets admins and viewers turn **Show suggested folders
+on desktop** on or off. It is enabled by default. Changes apply immediately and
+are saved in the current browser; the dialog confirms the save or explains when
+browser storage is unavailable and the change applies only for the session.
+
+The same dialog includes **Appearance** with App default, System, Light, and Dark.
+All four choices apply only to the current browser, including for admins. App
+default follows the instance theme; System follows the device's light/dark mode.
+Browser overrides survive refreshes and entering or leaving admin mode.
+**Settings → Appearance** keeps its separate Save button for changing the
+instance's default theme and accent color. Saving those defaults preserves any
+personal browser theme choice.
+
+With suggested folders off, the desktop Home feed stays centered and can grow to
+600 px wide. Hiding suggested folders does not shrink tall media to fit the screen.
+
+**Fit tall media to screen** is a separate browser preference, off by default.
+When enabled, it scales tall photos, videos, and carousels down to fit the desktop
+window while preserving their media aspect ratios. Media that already fits the
+viewport keeps its normal size; captions and post actions do not reduce the media's
+height allowance. It works both with suggested
+folders visible and with the wider centered feed. Changing either switch leaves
+the other switch unchanged. With fitting off, tall posts can require scrolling.
+Mobile feed sizing stays the same. These browser preferences are separate from
+General Settings and its Save Changes button.
+
 ### Feed mode behavior
 
 | Mode | What it does |
 | --- | --- |
-| Recent | "Newest posts first, with lighter runs from the same app folder." |
-| Rediscover | "Older posts resurface when they are worth another look." |
-| Random | "A fresh shuffle that stays steady while you browse." |
+| Recent | Newest posts first. |
+| Rediscover | Older posts from your library. |
+| Random | Shuffled posts, keeping the same order while you browse. |
 
 ## Reels
 
@@ -52,9 +88,22 @@ It includes:
 
 | Mode | What it does |
 | --- | --- |
-| Recommended | "Affinity-ranked mix." It scores videos using freshness, likes, recent folder affinity, portrait fit, duration fit, and a deterministic seed, then reduces immediate repeats from the same folder when alternatives exist. |
-| Recent | "Newest videos first." |
-| Random | "Stable session shuffle." |
+| Recommended | A selection based on your likes, recently visited folders, and video properties, with fewer consecutive videos from one folder. |
+| Recent | Newest videos first. |
+| Random | Shuffled videos, keeping the same order for the current session. |
+
+Recommended selects part of a large library for each session. Starting a new
+session can surface different videos.
+
+## Video playback
+
+New local videos stream by default, so Foldergram can play them without making
+a saved MP4 preview first. If a video needs conversion, the player shows its
+cover while it gets ready and offers **Retry playback** if it can't start.
+
+Existing local videos keep their current playback. Admins can use
+**Settings → Scan & Library** to see how much space they could free before
+switching videos to streaming. [See the cleanup steps](./media-processing.md#switch-existing-local-videos-to-streaming).
 
 ## Explore
 
@@ -67,16 +116,21 @@ It combines:
 - folder search across name, slug, breadcrumb, and path
 - local recent-search history stored in `localStorage`
 
-Explore is a folder-search and serendipity surface, not a separate backend index.
+Folder search covers the complete indexed library and loads additional matches as you scroll. Searches do not depend on which folders have already appeared in Home or Library.
 
 ## Library
 
-Library lists every indexed folder and supports:
+Library lists indexed folders in pages, loading more as you scroll or select **Load more**. Its folder and post totals describe the complete library. Search and sorting apply across all indexed folders, including those you have not loaded yet.
+
+Library supports:
 
 - free-text search
 - sorting by recent activity, post count, name, or path
 - quick navigation into folders
 - delete actions from a context menu
+
+If a directory request fails, you can retry or change the search and sort controls.
+The whole-library totals update after scans and deletions even while a search is active.
 
 ### Folder deletion behavior
 
@@ -84,8 +138,8 @@ Library supports two delete flows:
 
 | Flow | Behavior |
 | --- | --- |
-| Delete app folder | Deletes the folder's direct posts and their derivatives. Child app folders are kept. The source folder is only removed if it becomes empty. |
-| Delete folder subtree | Removes the source folder subtree from disk, removes matching derivative subtrees, and deletes all affected indexed folders below that path. |
+| Delete app folder | Deletes the folder's media, including owned reserved stories and Carousel items, and their derivatives. Independent child App Folders are kept. The source folder is only removed if it becomes empty. |
+| Delete folder subtree | Removes the source folder subtree from disk, removes the cached derivatives for its indexed media, and deletes all affected indexed folders below that path. |
 
 ## Folder pages
 
@@ -103,6 +157,7 @@ Folder pages include:
 - a posts grid that follows the app-wide default folder order
 - highlight circles above the posts and reels tabs when the folder has story capsules
 - a reels tab when the folder contains videos
+- a likes tab on App Folder pages for folders that contain saved posts
 - infinite loading
 
 The reels tab is a filtered view backed by the same folder endpoint using
@@ -135,7 +190,7 @@ clarifies which methods remain available after an access setting changes.
 Shared visitors use `/share/:slug`, not the normal authenticated folder route.
 They can browse only that folder and its shared post view. They do not get Home,
 Explore, Reels, Places, Settings, Likes, Collections, Trash, scans, rebuild
-actions, captions, cover editing, delete actions, or original-file downloads.
+actions, caption editing, cover editing, delete actions, or original-file downloads.
 
 Shared thumbnails and previews are served through `/api/share/images/:id/...`
 after the server checks the folder grant for that image.
@@ -186,11 +241,23 @@ Behavior depends on how the route is opened:
 - from another page, it can render as a modal over the background route
 - directly, it renders as a full page
 
+The modal uses a centered, borderless media area with a consistent target width.
+Its height follows the photo or video's proportions, so wide posts leave more of
+the dimmed background visible. Very tall media scales down to fit the screen.
+
+Portrait desktop windows and narrow screens start with details hidden. Use the
+sidebar button below the right navigation arrow to show or hide details.
+Details open over the media on these screens; on wider landscape windows, they
+appear alongside it and can also be hidden. Previous and next controls stay at
+equal distances from the screen edges, and Close stays in the top-right corner.
+For panoramic posts, docked details keep enough height for captions and metadata
+and scroll independently of the media.
+
 The detail view includes:
 
 - image detail media sourced from either generated previews or originals, depending on `IMAGE_DETAIL_SOURCE`
-- video detail playback that defaults to the generated preview source
-- an optional `HD` toggle for compatible higher-resolution MP4 originals
+- video playback from the original, on-demand streaming, or a saved preview, depending on the video
+- an **HD** toggle when the player can offer a higher-quality original
 - previous and next navigation within the same folder and active media filter
 - folder link and breadcrumb context
 - caption text that uses a saved custom caption when present and otherwise falls back to a readable filename
@@ -202,6 +269,15 @@ The detail view includes:
 - original-file link
 - an admin-only "Set as Cover" action to customize the folder avatar, which highlights dynamically if the image is already the cover
 - trash and permanent-delete actions with confirmation for admin sessions only
+
+After deleting the last post in a folder, the standalone detail view returns to Library.
+A modal detail view closes back to the page beneath it.
+
+### Companion captions and upgrades
+
+Local `.txt` and `.nfo` companion files can supply captions during scans. Existing custom captions without recorded provenance are protected when upgrading from older versions; an older companion file will not overwrite them. Changed companion caption text can replace a protected caption when the file's modification time is newer than the recorded edit time (the upgrade time for legacy captions). Posts without saved captions or recorded manual edits continue to import companion captions normally. Older releases did not distinguish a deliberately cleared caption from one that was never set; such empty legacy captions cannot be identified during the upgrade.
+
+If a caption was already overwritten by a v1.4.0 scan, upgrading cannot restore the previous text. Restore it from a pre-scan backup or edit it again in Foldergram.
 
 ## Saved posts, likes, and collections
 
@@ -315,16 +391,25 @@ Current non-admin behavior:
 
 | Action | What changes |
 | --- | --- |
-| Scan Library | Runs a normal scan against the current gallery root. In `SCAN_MEDIA_ERROR_MODE=skip`, supported-media failures are reported, skipped, and the run finishes as `completed_with_errors`. |
+| Scan for changes | Discovers additions, updates, removals, and exclusions without verifying generated media for unchanged assets. In `SCAN_MEDIA_ERROR_MODE=skip`, supported-media failures are reported, skipped, and the run finishes as `completed_with_errors`. |
+| Scan and repair derivatives | Scans for changes and checks thumbnails and previews for unchanged files. |
 | Regenerate Thumbnails | Clears generated thumbnails and video poster images, then rebuilds them from indexed media only. |
 | Rebuild Library Index | Clears indexed folders, posts, likes, folder scan state, and scan history, then rescans the active gallery root and reuses matching cached derivatives when possible. In lazy derivative mode it does not pre-generate missing thumbnails or previews. |
 
 ## Theme, language, and local UI preferences
 
+The startup screen follows your saved light or dark theme and displays a static
+Foldergram icon while the app loads. If no theme is saved, it follows your system
+preference.
+
+The interface supports English, Spanish, Chinese, and German. See
+[App language](/configuration#app-language) for language selection and how
+browser preferences interact with the app-wide default.
+
 The client also persists a few local browser preferences:
 
 - selected language override
-- light or dark theme
+- System, Light, or Dark theme overrides (App default clears the override)
 - whether videos start muted
 - last opened folder
 - recently opened folders
@@ -332,14 +417,22 @@ The client also persists a few local browser preferences:
 
 These are stored in `localStorage`.
 
+The sound control shares one mute preference across the home feed, reels, post
+viewer, carousels, stories, and shared-post videos. Muting a video keeps subsequent
+videos muted, including after navigation or a page reload in the same browser. Enabling sound
+updates that shared preference. If the browser blocks autoplay with sound, use
+the play control to start the video. Foldergram keeps the chosen sound setting
+instead of silently muting that video. Sound changes made through native video
+controls, including mobile fullscreen controls, update the same saved preference.
+
 The selected language also has one extra layer:
 
 - changing the language updates the current browser immediately
 - saving `General Settings` stores that language in the app database as the default for browsers without a local override
 
-## What is intentionally missing
+## Scope and limitations
 
-The current repository does **not** implement:
+Foldergram does not support:
 
 - uploads from the UI
 - comments

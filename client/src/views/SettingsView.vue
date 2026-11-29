@@ -9,6 +9,26 @@
     </header>
 
     <section
+      v-if="failedDeletionRecoveryCount > 0"
+      class="card grid gap-[0.75rem] px-5 py-4 border-[color-mix(in_srgb,#d93025_38%,var(--border)_62%)]"
+      style="background: linear-gradient(180deg, color-mix(in srgb, var(--surface) 96%, #fff0ed 4%) 0%, color-mix(in srgb, var(--surface) 91%, #ffe4df 9%) 100%);"
+      role="alert"
+      data-test="deletion-recovery-warning"
+    >
+      <div class="grid gap-[0.3rem]">
+        <span class="eyebrow text-[#b42318]">{{ t('settings.notices.deletionRecovery.eyebrow') }}</span>
+        <h2 class="m-0 text-[1.05rem]">{{ t('settings.notices.deletionRecovery.title', { count: failedDeletionRecoveryCount }) }}</h2>
+        <p class="m-0 text-[0.88rem] leading-[1.5] text-muted">{{ t('settings.notices.deletionRecovery.description') }}</p>
+      </div>
+      <ul class="m-0 grid gap-2 pl-5 text-[0.82rem] leading-[1.45] text-[#8f2d24]">
+        <li v-for="failure in deletionRecoveryFailures" :key="failure.journalName">
+          <span class="font-semibold">{{ deletionRecoveryFailureLabel(failure) }}</span>
+          <span>: {{ failure.message }}</span>
+        </li>
+      </ul>
+    </section>
+
+    <section
       v-if="showScanErrorNotice"
       class="card grid gap-[1rem] p-8 border-[color-mix(in_srgb,#d2a133_45%,var(--border)_55%)]"
       style="background: radial-gradient(circle at top right, rgba(210,161,51,0.18), transparent 42%), linear-gradient(180deg, color-mix(in srgb, var(--surface) 92%, #fff4d1 8%) 0%, color-mix(in srgb, var(--surface) 86%, #ffeab1 14%) 100%);"
@@ -37,8 +57,8 @@
 
       <div class="flex items-center gap-4 max-sm:flex-col-reverse max-sm:items-stretch">
         <p class="m-0 text-muted">{{ t('settings.notices.scanError.actionNote') }}</p>
-        <button class="btn-primary min-w-[11.5rem]" type="button" :disabled="scanActionDisabled" @click="runManualScan">
-          {{ scanButtonLabel }}
+        <button class="btn-primary min-w-[11.5rem]" type="button" :disabled="scanActionDisabled" @click="runManualScan('repair')">
+          {{ scanRepairButtonLabel }}
         </button>
       </div>
     </section>
@@ -86,7 +106,7 @@
           <p class="m-0 text-muted">{{ t('settings.places.banner.helper') }}</p>
           </div>
           <button
-            class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border-0 bg-[rgba(24,119,242,0.08)] text-accent-strong cursor-pointer transition-colors duration-180 hover:bg-[rgba(24,119,242,0.14)]"
+            class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border-0 bg-[rgba(var(--accent-rgb),0.08)] text-accent-strong cursor-pointer transition-colors duration-180 hover:bg-[rgba(var(--accent-rgb),0.14)]"
             type="button"
             :aria-label="t('settings.places.banner.dismissAria')"
             @click.stop="dismissPlacesOnboardingBanner"
@@ -110,49 +130,63 @@
     </section>
 
     <nav
-      class="sticky top-3 z-20 grid w-full grid-cols-5 gap-1.5 rounded-[1.2rem] border border-border bg-[color-mix(in_srgb,var(--bg)_90%,var(--surface)_10%)] p-1.5 shadow-[0_12px_34px_rgba(15,20,25,0.08)] backdrop-blur-[18px] md:hidden"
+      class="sticky top-3 z-20 grid w-full grid-cols-6 gap-1.5 rounded-[1.2rem] border border-border bg-[color-mix(in_srgb,var(--bg)_90%,var(--surface)_10%)] p-1.5 shadow-[0_12px_34px_rgba(15,20,25,0.08)] backdrop-blur-[18px] md:hidden"
       :aria-label="t('settings.sections.navigation')"
     >
-      <button
-        @click="currentCategory = 'library'"
-        class="flex min-h-[3.15rem] items-center justify-center rounded-[0.95rem] border-0 bg-transparent p-0 text-muted transition-colors duration-150 cursor-pointer"
+      <RouterLink
+        :to="categoryLocation('library')"
+        :aria-current-value="currentCategory === 'library' ? 'location' : 'false'"
+        class="flex min-h-[3.15rem] items-center justify-center rounded-[0.95rem] border-0 bg-transparent p-0 text-muted no-underline transition-colors duration-150"
         :class="currentCategory === 'library' ? 'bg-surface-alt text-text' : 'hover:bg-surface-hover hover:text-text'"
         :aria-label="t('settings.sections.library.shortLabel')"
       >
         <span class="h-[1.55rem] w-[1.55rem]" :class="currentCategory === 'library' ? 'i-fluent-folder-sync-20-filled' : 'i-fluent-folder-sync-20-regular'" aria-hidden="true"></span>
-      </button>
-      <button
-        @click="currentCategory = 'general'"
-        class="flex min-h-[3.15rem] items-center justify-center rounded-[0.95rem] border-0 bg-transparent p-0 text-muted transition-colors duration-150 cursor-pointer"
+      </RouterLink>
+      <RouterLink
+        :to="categoryLocation('general')"
+        :aria-current-value="currentCategory === 'general' ? 'location' : 'false'"
+        class="flex min-h-[3.15rem] items-center justify-center rounded-[0.95rem] border-0 bg-transparent p-0 text-muted no-underline transition-colors duration-150"
         :class="currentCategory === 'general' ? 'bg-surface-alt text-text' : 'hover:bg-surface-hover hover:text-text'"
         :aria-label="t('settings.sections.general.label')"
       >
         <span class="h-[1.55rem] w-[1.55rem]" :class="currentCategory === 'general' ? 'i-fluent-settings-20-filled' : 'i-fluent-settings-20-regular'" aria-hidden="true"></span>
-      </button>
-      <button
-        @click="currentCategory = 'places'"
-        class="flex min-h-[3.15rem] items-center justify-center rounded-[0.95rem] border-0 bg-transparent p-0 text-muted transition-colors duration-150 cursor-pointer"
+      </RouterLink>
+      <RouterLink
+        :to="categoryLocation('sources')"
+        :aria-current-value="currentCategory === 'sources' ? 'location' : 'false'"
+        class="flex min-h-[3.15rem] items-center justify-center rounded-[0.95rem] border-0 bg-transparent p-0 text-muted no-underline transition-colors duration-150"
+        :class="currentCategory === 'sources' ? 'bg-surface-alt text-text' : 'hover:bg-surface-hover hover:text-text'"
+        :aria-label="t('settings.sections.sources.label')"
+      >
+        <span class="h-[1.55rem] w-[1.55rem]" :class="currentCategory === 'sources' ? 'i-fluent-plug-connected-20-filled' : 'i-fluent-plug-connected-20-regular'" aria-hidden="true"></span>
+      </RouterLink>
+      <RouterLink
+        :to="categoryLocation('places')"
+        :aria-current-value="currentCategory === 'places' ? 'location' : 'false'"
+        class="flex min-h-[3.15rem] items-center justify-center rounded-[0.95rem] border-0 bg-transparent p-0 text-muted no-underline transition-colors duration-150"
         :class="currentCategory === 'places' ? 'bg-surface-alt text-text' : 'hover:bg-surface-hover hover:text-text'"
         :aria-label="t('settings.sections.places.label')"
       >
         <span class="h-[1.55rem] w-[1.55rem]" :class="currentCategory === 'places' ? 'i-fluent-location-20-filled' : 'i-fluent-location-20-regular'" aria-hidden="true"></span>
-      </button>
-      <button
-        @click="currentCategory = 'access'"
-        class="flex min-h-[3.15rem] items-center justify-center rounded-[0.95rem] border-0 bg-transparent p-0 text-muted transition-colors duration-150 cursor-pointer"
+      </RouterLink>
+      <RouterLink
+        :to="categoryLocation('access')"
+        :aria-current-value="currentCategory === 'access' ? 'location' : 'false'"
+        class="flex min-h-[3.15rem] items-center justify-center rounded-[0.95rem] border-0 bg-transparent p-0 text-muted no-underline transition-colors duration-150"
         :class="currentCategory === 'access' ? 'bg-surface-alt text-text' : 'hover:bg-surface-hover hover:text-text'"
         :aria-label="t('settings.sections.access.shortLabel')"
       >
         <span class="h-[1.55rem] w-[1.55rem]" :class="currentCategory === 'access' ? 'i-fluent-lock-shield-20-filled' : 'i-fluent-lock-shield-20-regular'" aria-hidden="true"></span>
-      </button>
-      <button
-        @click="currentCategory = 'status'"
-        class="flex min-h-[3.15rem] items-center justify-center rounded-[0.95rem] border-0 bg-transparent p-0 text-muted transition-colors duration-150 cursor-pointer"
+      </RouterLink>
+      <RouterLink
+        :to="categoryLocation('status')"
+        :aria-current-value="currentCategory === 'status' ? 'location' : 'false'"
+        class="flex min-h-[3.15rem] items-center justify-center rounded-[0.95rem] border-0 bg-transparent p-0 text-muted no-underline transition-colors duration-150"
         :class="currentCategory === 'status' ? 'bg-surface-alt text-text' : 'hover:bg-surface-hover hover:text-text'"
         :aria-label="t('settings.sections.status.label')"
       >
         <span class="h-[1.55rem] w-[1.55rem]" :class="currentCategory === 'status' ? 'i-fluent-data-usage-20-filled' : 'i-fluent-data-usage-20-regular'" aria-hidden="true"></span>
-      </button>
+      </RouterLink>
     </nav>
 
     <div class="flex flex-col md:flex-row gap-8 items-start mt-[0.5rem]">
@@ -161,9 +195,10 @@
         class="hidden w-full shrink-0 md:flex md:w-[16rem] md:flex-col md:gap-2 md:sticky md:top-[6.5rem]"
         :aria-label="t('settings.sections.navigation')"
       >
-        <button
-          @click="currentCategory = 'library'"
-          class="flex items-start gap-3 rounded-[0.85rem] border-0 px-4 py-[0.85rem] text-left text-[1rem] transition-colors duration-150 cursor-pointer"
+        <RouterLink
+          :to="categoryLocation('library')"
+          :aria-current-value="currentCategory === 'library' ? 'location' : 'false'"
+          class="flex items-start gap-3 rounded-[0.85rem] border-0 px-4 py-[0.85rem] text-left text-[1rem] no-underline transition-colors duration-150"
           :class="currentCategory === 'library' ? 'bg-surface-alt font-bold text-text' : 'bg-transparent text-muted hover:bg-surface-hover hover:text-text'"
         >
           <span class="mt-[0.1rem] h-[1.25rem] w-[1.25rem] shrink-0" :class="currentCategory === 'library' ? 'i-fluent-folder-sync-20-filled' : 'i-fluent-folder-sync-20-regular'" aria-hidden="true"></span>
@@ -171,10 +206,11 @@
             <span>{{ t('settings.sections.library.label') }}</span>
             <span class="text-[0.75rem] font-normal text-muted">{{ t('settings.sections.library.description') }}</span>
           </span>
-        </button>
-        <button
-          @click="currentCategory = 'general'"
-          class="flex items-start gap-3 rounded-[0.85rem] border-0 px-4 py-[0.85rem] text-left text-[1rem] transition-colors duration-150 cursor-pointer"
+        </RouterLink>
+        <RouterLink
+          :to="categoryLocation('general')"
+          :aria-current-value="currentCategory === 'general' ? 'location' : 'false'"
+          class="flex items-start gap-3 rounded-[0.85rem] border-0 px-4 py-[0.85rem] text-left text-[1rem] no-underline transition-colors duration-150"
           :class="currentCategory === 'general' ? 'bg-surface-alt font-bold text-text' : 'bg-transparent text-muted hover:bg-surface-hover hover:text-text'"
         >
           <span class="mt-[0.1rem] h-[1.25rem] w-[1.25rem] shrink-0" :class="currentCategory === 'general' ? 'i-fluent-settings-20-filled' : 'i-fluent-settings-20-regular'" aria-hidden="true"></span>
@@ -182,10 +218,23 @@
             <span class="truncate">{{ t('settings.sections.general.label') }}</span>
             <span class="text-[0.75rem] font-normal text-muted">{{ t('settings.sections.general.description') }}</span>
           </span>
-        </button>
-        <button
-          @click="currentCategory = 'places'"
-          class="flex items-start gap-3 rounded-[0.85rem] border-0 px-4 py-[0.85rem] text-left text-[1rem] transition-colors duration-150 cursor-pointer"
+        </RouterLink>
+        <RouterLink
+          :to="categoryLocation('sources')"
+          :aria-current-value="currentCategory === 'sources' ? 'location' : 'false'"
+          class="flex items-start gap-3 rounded-[0.85rem] border-0 px-4 py-[0.85rem] text-left text-[1rem] no-underline transition-colors duration-150"
+          :class="currentCategory === 'sources' ? 'bg-surface-alt font-bold text-text' : 'bg-transparent text-muted hover:bg-surface-hover hover:text-text'"
+        >
+          <span class="mt-[0.1rem] h-[1.25rem] w-[1.25rem] shrink-0" :class="currentCategory === 'sources' ? 'i-fluent-plug-connected-20-filled' : 'i-fluent-plug-connected-20-regular'" aria-hidden="true"></span>
+          <span class="flex min-w-0 flex-col gap-[0.1rem]">
+            <span>{{ t('settings.sections.sources.label') }}</span>
+            <span class="text-[0.75rem] font-normal text-muted">{{ t('settings.sections.sources.description') }}</span>
+          </span>
+        </RouterLink>
+        <RouterLink
+          :to="categoryLocation('places')"
+          :aria-current-value="currentCategory === 'places' ? 'location' : 'false'"
+          class="flex items-start gap-3 rounded-[0.85rem] border-0 px-4 py-[0.85rem] text-left text-[1rem] no-underline transition-colors duration-150"
           :class="currentCategory === 'places' ? 'bg-surface-alt font-bold text-text' : 'bg-transparent text-muted hover:bg-surface-hover hover:text-text'"
         >
           <span class="mt-[0.1rem] h-[1.25rem] w-[1.25rem] shrink-0" :class="currentCategory === 'places' ? 'i-fluent-location-20-filled' : 'i-fluent-location-20-regular'" aria-hidden="true"></span>
@@ -193,10 +242,11 @@
             <span>{{ t('settings.sections.places.label') }}</span>
             <span class="text-[0.75rem] font-normal text-muted">{{ t('settings.sections.places.description') }}</span>
           </span>
-        </button>
-        <button
-          @click="currentCategory = 'access'"
-          class="flex items-start gap-3 rounded-[0.85rem] border-0 px-4 py-[0.85rem] text-left text-[1rem] transition-colors duration-150 cursor-pointer"
+        </RouterLink>
+        <RouterLink
+          :to="categoryLocation('access')"
+          :aria-current-value="currentCategory === 'access' ? 'location' : 'false'"
+          class="flex items-start gap-3 rounded-[0.85rem] border-0 px-4 py-[0.85rem] text-left text-[1rem] no-underline transition-colors duration-150"
           :class="currentCategory === 'access' ? 'bg-surface-alt font-bold text-text' : 'bg-transparent text-muted hover:bg-surface-hover hover:text-text'"
         >
           <span class="mt-[0.1rem] h-[1.25rem] w-[1.25rem] shrink-0" :class="currentCategory === 'access' ? 'i-fluent-lock-shield-20-filled' : 'i-fluent-lock-shield-20-regular'" aria-hidden="true"></span>
@@ -204,10 +254,11 @@
             <span>{{ t('settings.sections.access.label') }}</span>
             <span class="text-[0.75rem] font-normal text-muted">{{ t('settings.sections.access.description') }}</span>
           </span>
-        </button>
-        <button
-          @click="currentCategory = 'status'"
-          class="flex items-start gap-3 rounded-[0.85rem] border-0 px-4 py-[0.85rem] text-left text-[1rem] transition-colors duration-150 cursor-pointer"
+        </RouterLink>
+        <RouterLink
+          :to="categoryLocation('status')"
+          :aria-current-value="currentCategory === 'status' ? 'location' : 'false'"
+          class="flex items-start gap-3 rounded-[0.85rem] border-0 px-4 py-[0.85rem] text-left text-[1rem] no-underline transition-colors duration-150"
           :class="currentCategory === 'status' ? 'bg-surface-alt font-bold text-text' : 'bg-transparent text-muted hover:bg-surface-hover hover:text-text'"
         >
           <span class="mt-[0.1rem] h-[1.25rem] w-[1.25rem] shrink-0" :class="currentCategory === 'status' ? 'i-fluent-data-usage-20-filled' : 'i-fluent-data-usage-20-regular'" aria-hidden="true"></span>
@@ -215,12 +266,13 @@
             <span>{{ t('settings.sections.status.label') }}</span>
             <span class="text-[0.75rem] font-normal text-muted">{{ t('settings.sections.status.description') }}</span>
           </span>
-        </button>
+        </RouterLink>
       </nav>
 
       <!-- Content Area -->
       <div class="flex-1 w-full min-w-0 flex flex-col gap-[1.15rem]">
         
+        <SourceSettings v-if="currentCategory === 'sources'" @manage-local-exclusions="openExcludedFolders" />
         <!-- CATEGORY: ACCESS -->
         <template v-if="currentCategory === 'access'">
           <section class="card grid gap-[1.15rem] p-8">
@@ -241,7 +293,7 @@
               {{ authProtectionDescription }}
             </p>
 
-            <div v-if="authFeedback" class="rounded-[0.95rem] px-4 py-3 text-[0.9rem]" :class="authFeedback.tone === 'error' ? 'border border-[rgba(214,48,49,0.24)] text-[#c0392b] bg-[rgba(214,48,49,0.08)]' : 'border border-[rgba(24,119,242,0.2)] text-accent-strong bg-[rgba(24,119,242,0.08)]'">
+            <div v-if="authFeedback" class="rounded-[0.95rem] px-4 py-3 text-[0.9rem]" :class="authFeedback.tone === 'error' ? 'border border-[rgba(214,48,49,0.24)] text-[#c0392b] bg-[rgba(214,48,49,0.08)]' : 'border border-[rgba(var(--accent-rgb),0.2)] text-accent-strong bg-[rgba(var(--accent-rgb),0.08)]'">
               {{ authFeedback.message }}
             </div>
 
@@ -288,7 +340,7 @@
                     <p class="m-0 mt-[0.25rem] text-muted">{{ t('settings.access.change.description') }}</p>
                   </div>
                   <button
-                    class="inline-flex min-h-11 items-center justify-center rounded-[0.95rem] border border-[rgba(24,119,242,0.2)] bg-[rgba(24,119,242,0.08)] px-4 text-[0.9rem] font-semibold text-accent-strong transition-colors duration-180 hover:bg-[rgba(24,119,242,0.16)] disabled:cursor-wait disabled:opacity-60 max-sm:w-full"
+                    class="inline-flex min-h-11 items-center justify-center rounded-[0.95rem] border border-[rgba(var(--accent-rgb),0.2)] bg-[rgba(var(--accent-rgb),0.08)] px-4 text-[0.9rem] font-semibold text-accent-strong transition-colors duration-180 hover:bg-[rgba(var(--accent-rgb),0.16)] disabled:cursor-wait disabled:opacity-60 max-sm:w-full"
                     type="button"
                     :aria-expanded="showChangePasswordForm"
                     :disabled="authStore.loading"
@@ -358,7 +410,7 @@
 
                 <div
                   class="rounded-[0.95rem] border px-4 py-3"
-                  :class="viewerAccessActive ? 'border-[rgba(24,119,242,0.18)] bg-[rgba(24,119,242,0.06)]' : 'border-border bg-[color-mix(in_srgb,var(--surface-alt)_82%,transparent_18%)]'"
+                  :class="viewerAccessActive ? 'border-[rgba(var(--accent-rgb),0.18)] bg-[rgba(var(--accent-rgb),0.06)]' : 'border-border bg-[color-mix(in_srgb,var(--surface-alt)_82%,transparent_18%)]'"
                 >
                   <p class="m-0 text-[0.92rem] font-semibold text-text">{{ viewerAccessSummaryTitle }}</p>
                   <p class="m-0 mt-[0.3rem] text-[0.88rem] text-muted">{{ viewerAccessSummary }}</p>
@@ -420,7 +472,7 @@
                   </button>
                 </div>
 
-                <div v-if="viewerFeedback" class="rounded-[0.95rem] px-4 py-3 text-[0.9rem] mt-2" :class="viewerFeedback.tone === 'error' ? 'border border-[rgba(214,48,49,0.24)] text-[#c0392b] bg-[rgba(214,48,49,0.08)]' : 'border border-[rgba(24,119,242,0.2)] text-accent-strong bg-[rgba(24,119,242,0.08)]'">
+                <div v-if="viewerFeedback" class="rounded-[0.95rem] px-4 py-3 text-[0.9rem] mt-2" :class="viewerFeedback.tone === 'error' ? 'border border-[rgba(214,48,49,0.24)] text-[#c0392b] bg-[rgba(214,48,49,0.08)]' : 'border border-[rgba(var(--accent-rgb),0.2)] text-accent-strong bg-[rgba(var(--accent-rgb),0.08)]'">
                   {{ viewerFeedback.message }}
                 </div>
               </div>
@@ -522,7 +574,7 @@
                 </p>
               </div>
               <button
-                class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border-0 bg-[rgba(24,119,242,0.08)] text-accent-strong cursor-pointer transition-colors duration-180 hover:bg-[rgba(24,119,242,0.14)]"
+                class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border-0 bg-[rgba(var(--accent-rgb),0.08)] text-accent-strong cursor-pointer transition-colors duration-180 hover:bg-[rgba(var(--accent-rgb),0.14)]"
                 type="button"
                 :aria-label="t('settings.general.carouselsAnnouncement.dismissAria')"
                 @click="dismissCarouselsAnnouncement"
@@ -612,7 +664,7 @@
                 </p>
               </div>
               <button
-                class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border-0 bg-[rgba(24,119,242,0.08)] text-accent-strong cursor-pointer transition-colors duration-180 hover:bg-[rgba(24,119,242,0.14)]"
+                class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border-0 bg-[rgba(var(--accent-rgb),0.08)] text-accent-strong cursor-pointer transition-colors duration-180 hover:bg-[rgba(var(--accent-rgb),0.14)]"
                 type="button"
                 :aria-label="t('settings.general.announcement.dismissAria')"
                 @click="dismissStoriesAnnouncement"
@@ -647,7 +699,7 @@
             <div
               v-if="generalSettingsFeedback"
               class="mx-6 mt-5 rounded-[0.95rem] px-4 py-3 text-[0.9rem]"
-              :class="generalSettingsFeedback.tone === 'error' ? 'border border-[rgba(214,48,49,0.24)] text-[#c0392b] bg-[rgba(214,48,49,0.08)]' : 'border border-[rgba(24,119,242,0.2)] text-accent-strong bg-[rgba(24,119,242,0.08)]'"
+              :class="generalSettingsFeedback.tone === 'error' ? 'border border-[rgba(214,48,49,0.24)] text-[#c0392b] bg-[rgba(214,48,49,0.08)]' : 'border border-[rgba(var(--accent-rgb),0.2)] text-accent-strong bg-[rgba(var(--accent-rgb),0.08)]'"
             >
               {{ generalSettingsFeedback.message }}
             </div>
@@ -687,7 +739,7 @@
                   v-if="showSavedDefaultLocaleNotice"
                   data-testid="locale-override-notice"
                   role="status"
-                  class="mt-3 rounded-[0.95rem] border border-[rgba(24,119,242,0.2)] bg-[rgba(24,119,242,0.08)] px-4 py-3 text-[0.82rem] leading-[1.5] text-accent-strong"
+                  class="mt-3 rounded-[0.95rem] border border-[rgba(var(--accent-rgb),0.2)] bg-[rgba(var(--accent-rgb),0.08)] px-4 py-3 text-[0.82rem] leading-[1.5] text-accent-strong"
                 >
                   {{ t('settings.general.language.overrideNotice', { savedLabel: savedLocaleOptionLabel, currentLabel: selectedLocaleOptionLabel }) }}
                 </div>
@@ -974,8 +1026,8 @@
                     :class="storiesMode ? 'bg-accent' : 'bg-[color-mix(in_srgb,var(--border)_88%,var(--surface-alt)_12%)]'"
                   >
                     <span
-                      class="h-[1.35rem] w-[1.35rem] rounded-full bg-white shadow-[0_2px_8px_rgba(0,0,0,0.18)] transition-transform duration-180"
-                      :class="storiesMode ? 'translate-x-[1.2rem]' : 'translate-x-0'"
+                      class="h-[1.35rem] w-[1.35rem] rounded-full shadow-[0_2px_8px_rgba(0,0,0,0.18)] transition-[background-color,transform] duration-180"
+                      :class="storiesMode ? 'translate-x-[1.2rem] bg-on-accent' : 'translate-x-0 bg-white'"
                     />
                   </span>
                 </button>
@@ -1001,7 +1053,7 @@
                 >
                   <span class="sr-only">{{ t('settings.general.carouselsMode.toggleLabel') }}</span>
                   <span class="inline-flex h-7 w-12 items-center rounded-full p-[0.15rem] transition-colors duration-180" :class="carouselsMode ? 'bg-accent' : 'bg-[color-mix(in_srgb,var(--border)_88%,var(--surface-alt)_12%)]'">
-                    <span class="h-[1.35rem] w-[1.35rem] rounded-full bg-white shadow-[0_2px_8px_rgba(0,0,0,0.18)] transition-transform duration-180" :class="carouselsMode ? 'translate-x-[1.2rem]' : 'translate-x-0'" />
+                    <span class="h-[1.35rem] w-[1.35rem] rounded-full shadow-[0_2px_8px_rgba(0,0,0,0.18)] transition-[background-color,transform] duration-180" :class="carouselsMode ? 'translate-x-[1.2rem] bg-on-accent' : 'translate-x-0 bg-white'" />
                   </span>
                 </button>
               </div>
@@ -1023,12 +1075,12 @@
                 >
                   <span class="sr-only">{{ t('settings.general.allowDownloads.toggleLabel') }}</span>
                   <span class="inline-flex h-7 w-12 items-center rounded-full p-[0.15rem] transition-colors duration-180" :class="allowDownloads ? 'bg-accent' : 'bg-[color-mix(in_srgb,var(--border)_88%,var(--surface-alt)_12%)]'">
-                    <span class="h-[1.35rem] w-[1.35rem] rounded-full bg-white shadow-[0_2px_8px_rgba(0,0,0,0.18)] transition-transform duration-180" :class="allowDownloads ? 'translate-x-[1.2rem]' : 'translate-x-0'" />
+                    <span class="h-[1.35rem] w-[1.35rem] rounded-full shadow-[0_2px_8px_rgba(0,0,0,0.18)] transition-[background-color,transform] duration-180" :class="allowDownloads ? 'translate-x-[1.2rem] bg-on-accent' : 'translate-x-0 bg-white'" />
                   </span>
                 </button>
               </div>
 
-              <div class="grid gap-4 px-6 py-4">
+              <div ref="excludedFoldersSection" class="grid scroll-mt-24 gap-4 px-6 py-4">
                 <div class="min-w-0">
                   <div class="flex flex-wrap items-center gap-2">
                     <p class="m-0 text-[0.96rem] font-semibold text-text">{{ t('settings.general.excludedFolders.label') }}</p>
@@ -1042,6 +1094,7 @@
                 <label class="grid gap-[0.45rem]">
                   <span class="text-[0.76rem] font-bold uppercase tracking-[0.08em] text-muted">{{ t('settings.general.excludedFolders.customRules') }}</span>
                   <textarea
+                    ref="excludedFoldersInput"
                     v-model="customExcludedFoldersDraft"
                     class="min-h-[10rem] rounded-[0.95rem] border border-border bg-[color-mix(in_srgb,var(--surface-alt)_84%,transparent_16%)] px-4 py-3 text-[0.95rem] leading-[1.55] text-text outline-none transition-[border-color,box-shadow] duration-180 placeholder:text-muted focus:border-[color-mix(in_srgb,var(--accent)_48%,var(--border)_52%)] focus:shadow-[0_0_0_4px_color-mix(in_srgb,var(--accent-soft)_76%,transparent_24%)]"
                     :disabled="savingGeneralSettings || adminStats === null"
@@ -1060,7 +1113,7 @@
                       <span
                         v-for="rule in envExcludedFolders"
                         :key="`env-${rule}`"
-                        class="inline-flex items-center rounded-full bg-[rgba(24,119,242,0.08)] px-3 py-[0.35rem] text-[0.78rem] font-medium text-accent-strong"
+                        class="inline-flex items-center rounded-full bg-[rgba(var(--accent-rgb),0.08)] px-3 py-[0.35rem] text-[0.78rem] font-medium text-accent-strong"
                       >
                         {{ rule }}
                       </span>
@@ -1110,6 +1163,7 @@
             </div>
           </section>
 
+          <AppearanceSettings />
         </template>
 
         <!-- CATEGORY: PLACES -->
@@ -1214,16 +1268,61 @@
               </div>
             </div>
 
+            <div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 rounded-[0.95rem] border border-border px-4 py-3">
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-2">
+                  <p id="heic-import-label" class="m-0 text-[0.96rem] font-semibold text-text">{{ t('settings.library.heicImport.label') }}</p>
+                  <span class="rounded-full bg-surface-alt px-2 py-[0.2rem] text-[0.72rem] font-semibold uppercase tracking-[0.08em] text-muted">
+                    {{ t('settings.library.heicImport.experimental') }}
+                  </span>
+                </div>
+                <p id="heic-import-description" class="m-0 mt-1 text-[0.84rem] text-muted">{{ t('settings.library.heicImport.description') }}</p>
+              </div>
+              <button
+                class="inline-flex items-center justify-end border-0 bg-transparent p-0 cursor-pointer disabled:cursor-not-allowed disabled:opacity-60"
+                type="button"
+                role="switch"
+                aria-labelledby="heic-import-label"
+                aria-describedby="heic-import-description heic-import-status"
+                :aria-checked="heicImportSetting?.enabled ?? false"
+                :disabled="heicImportDisabled"
+                @click="saveHeicImportSetting"
+              >
+                <span
+                  class="inline-flex h-7 w-12 items-center rounded-full p-[0.15rem] transition-colors duration-180"
+                  :class="heicImportSetting?.enabled ? 'bg-accent' : 'bg-[color-mix(in_srgb,var(--border)_88%,var(--surface-alt)_12%)]'"
+                >
+                  <span class="h-[1.35rem] w-[1.35rem] rounded-full shadow-[0_2px_8px_rgba(0,0,0,0.18)] transition-[background-color,transform] duration-180" :class="heicImportSetting?.enabled ? 'translate-x-[1.2rem] bg-on-accent' : 'translate-x-0 bg-white'" />
+                </span>
+              </button>
+              <p id="heic-import-status" role="status" class="col-span-2 m-0 empty:hidden text-[0.84rem] text-muted">{{ heicImportStatusMessage }}</p>
+              <p v-if="heicImportError || heicImportLoadFailed" role="alert" class="col-span-2 m-0 text-[0.84rem] text-[#c0392b]">
+                {{ heicImportError || t('settings.library.heicImport.loadError') }}
+              </p>
+            </div>
+
+            <ScanActivityContent />
+
             <div class="flex flex-col md:flex-row items-center gap-4 max-sm:items-stretch mt-4">
               <p class="m-0 flex-1 text-muted">{{ scanActionNote }}</p>
-              <button
-                class="btn-primary min-w-[13rem]"
-                type="button"
-                :disabled="scanActionDisabled"
-                @click="runManualScan"
-              >
-                {{ scanButtonLabel }}
-              </button>
+              <div class="flex flex-col gap-2 sm:flex-row">
+                <button
+                  class="btn-primary min-w-[13rem]"
+                  type="button"
+                  :disabled="scanActionDisabled"
+                  @click="runManualScan('changes')"
+                >
+                  {{ scanChangesButtonLabel }}
+                </button>
+                <button
+                  class="inline-flex min-h-11 w-full items-center justify-center rounded-[0.95rem] border border-border bg-surface-alt px-4 text-center text-[0.9rem] font-semibold text-text transition-colors duration-180 hover:bg-surface-hover disabled:cursor-wait disabled:opacity-60 sm:w-auto"
+                  type="button"
+                  :disabled="scanActionDisabled"
+                  @click="runManualScan('repair')"
+                >
+                  {{ scanRepairButtonLabel }}
+                </button>
+              </div>
             </div>
 
             <p v-if="scanError" class="m-0 px-4 py-[0.85rem] border border-[rgba(214,48,49,0.24)] rounded-[0.9rem] text-[#c0392b] bg-[rgba(214,48,49,0.08)]">{{ scanError }}</p>
@@ -1246,6 +1345,21 @@
             
             <p v-if="thumbnailRebuildError" class="m-0 px-4 py-[0.85rem] border border-[rgba(214,48,49,0.24)] rounded-[0.9rem] text-[#c0392b] bg-[rgba(214,48,49,0.08)]">{{ thumbnailRebuildError }}</p>
           </section>
+
+          <template v-if="adminStats?.videoDeliveryMode && authStore.capabilities.canManageLibrary && authStore.publicDemoMode === false">
+            <VideoPreviewReclamation
+              mode="previews"
+              :can-start="adminStats.videoDeliveryMode === 'previews'"
+              :overview-revision="previewOverviewRevision"
+              @changed="refreshAfterVideoDeliveryChange"
+            />
+            <VideoPreviewReclamation
+              mode="streaming"
+              :can-start="adminStats.videoDeliveryMode === 'streaming'"
+              :overview-revision="previewOverviewRevision"
+              @changed="refreshAfterVideoDeliveryChange"
+            />
+          </template>
 
           <!-- Danger Zone -->
           <div class="border border-[rgba(214,48,49,0.3)] rounded-[1.05rem] overflow-hidden" :class="highlightRebuildAction ? 'ring-2 ring-[color-mix(in_srgb,var(--accent)_45%,transparent_55%)]' : ''">
@@ -1335,13 +1449,14 @@
               </div>
               <div class="flex flex-col gap-1 py-3 border-b border-border md:border-b-0">
                 <dt class="m-0 text-muted text-[0.76rem] font-bold tracking-[0.08em] uppercase">{{ t('settings.status.lastScan.filesScanned') }}</dt>
-                <dd class="m-0 text-[1.45rem] font-medium tracking-tight">{{ formatCount(lastCompletedScan?.scanned_files ?? 0) }}</dd>
+                <dd class="m-0 text-[1.45rem] font-medium tracking-tight">{{ formatCount(statusScan?.scanned_files ?? 0) }}</dd>
               </div>
               <div class="flex flex-col gap-1 py-3 border-b-0">
                 <dt class="m-0 text-muted text-[0.76rem] font-bold tracking-[0.08em] uppercase">{{ t('settings.status.lastScan.changes') }}</dt>
                 <dd class="m-0 text-[1rem] font-medium leading-relaxed whitespace-pre-line">{{ lastScanChangeSummary }}</dd>
               </div>
             </dl>
+            <pre v-if="statusScan?.error_text" class="m-0 whitespace-pre-wrap break-all text-[0.8rem] text-muted">{{ statusScan.error_text }}</pre>
           </section>
         </template>
       </div>
@@ -1373,11 +1488,16 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { useRoute } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 
+import SourceSettings from '../components/SourceSettings.vue';
+import VideoPreviewReclamation from '../components/VideoPreviewReclamation.vue';
+import { useReelsStore } from '../stores/reels';
+import AppearanceSettings from '../components/AppearanceSettings.vue';
 import ConfirmDialog from '../components/ConfirmDialog.vue';
 import {
   fetchAdminStats,
+  fetchHeicImportSetting,
   triggerLibraryRebuild,
   triggerManualScan,
   triggerThumbnailRebuild,
@@ -1385,6 +1505,7 @@ import {
   updateExcludedFolders,
   updateFolderImageOrderDefault,
   updateHomeFeedDefault,
+  updateHeicImportSetting,
   updateNestedFolderTitleFormat,
   updateReelsFeedDefault,
   updateStoriesMode,
@@ -1392,6 +1513,7 @@ import {
   updateAllowDownloads
 } from '../api/gallery';
 import { SUPPORTED_LOCALES, type SupportedLocale } from '../locales';
+import ScanActivityContent from '../components/ScanActivityContent.vue';
 import { useAppStore } from '../stores/app';
 import { useAuthStore } from '../stores/auth';
 import { useFeedStore } from '../stores/feed';
@@ -1400,7 +1522,7 @@ import { useLikesStore } from '../stores/likes';
 import { useMomentsStore } from '../stores/moments';
 import { usePlacesStore } from '../stores/places';
 import { useViewerStore } from '../stores/viewer';
-import type { AppStats, FeedMode, FolderImageOrder, NestedFolderTitleFormat, ReelsFeedMode, ViewerAccessMode } from '../types/api';
+import type { AppStats, FeedMode, FolderImageOrder, HeicImportSetting, NestedFolderTitleFormat, ReelsFeedMode, ViewerAccessMode } from '../types/api';
 
 const { t, locale } = useI18n();
 const appStore = useAppStore();
@@ -1412,11 +1534,37 @@ const momentsStore = useMomentsStore();
 const placesStore = usePlacesStore();
 const viewerStore = useViewerStore();
 const route = useRoute();
-const currentCategory = ref<'library' | 'general' | 'places' | 'access' | 'status'>('library');
+const router = useRouter();
+const settingsCategories = ['library', 'general', 'sources', 'places', 'access', 'status'] as const;
+type SettingsCategory = (typeof settingsCategories)[number];
+const currentCategory = computed(() =>
+  settingsCategories.find(category => route.hash === `#${category}`) ??
+  settingsCategories.find(category => route.query.section === category) ??
+  'library'
+);
+function categoryLocation(category: SettingsCategory) {
+  const { section: _section, ...query } = route.query;
+  return { name: 'settings', query, hash: `#${category}` };
+}
+const excludedFoldersSection = ref<HTMLElement | null>(null);
+const excludedFoldersInput = ref<HTMLTextAreaElement | null>(null);
+async function openExcludedFolders() {
+  await router.push(categoryLocation('general'));
+  await nextTick();
+  excludedFoldersSection.value?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  excludedFoldersInput.value?.focus({ preventScroll: true });
+}
 const scanError = ref<string | null>(null);
+const heicImportSetting = ref<HeicImportSetting | null>(null);
+const heicImportError = ref('');
+const heicImportLoadFailed = ref(false);
+const savingHeicImport = ref(false);
+const heicImportSaved = ref(false);
+let heicImportRevision = 0;
 const rebuildError = ref<string | null>(null);
 const thumbnailRebuildError = ref<string | null>(null);
 const requestingScan = ref(false);
+const selectedScanMode = ref<'changes' | 'repair' | null>(null);
 const rebuilding = ref(false);
 const rebuildingThumbnails = ref(false);
 const savingGeneralSettings = ref(false);
@@ -1426,6 +1574,9 @@ const authFeedback = ref<{ tone: 'success' | 'error'; message: string } | null>(
 const viewerFeedback = ref<{ tone: 'success' | 'error'; message: string } | null>(null);
 const generalSettingsFeedback = ref<{ tone: 'success' | 'error'; message: string } | null>(null);
 const adminStats = ref<AppStats | null>(null);
+const previewOverviewRevision = ref(0);
+const failedDeletionRecoveryCount = computed(() => adminStats.value?.deletionRecovery.failedCount ?? 0);
+const deletionRecoveryFailures = computed(() => adminStats.value?.deletionRecovery.failures ?? []);
 const showChangePasswordForm = ref(false);
 const showDisablePasswordForm = ref(false);
 const enablePassword = ref('');
@@ -1469,6 +1620,14 @@ const EXCLUDED_FOLDER_EDGE_SLASH_PATTERN = /^\/+|\/+$/g;
 const EXCLUDED_FOLDER_UNSUPPORTED_PATTERN = /[*?]/;
 const excludedFoldersHydrated = ref(false);
 
+function deletionRecoveryFailureLabel(failure: AppStats['deletionRecovery']['failures'][number]): string {
+  if (failure.postId !== null) {
+    return t('settings.notices.deletionRecovery.postLabel', { postId: failure.postId });
+  }
+
+  return failure.operationId ?? failure.journalName;
+}
+
 function normalizeExcludedFolderRuleInput(rule: string): string {
   const segments = rule
     .replace(/\\/g, '/')
@@ -1478,7 +1637,7 @@ function normalizeExcludedFolderRuleInput(rule: string): string {
     .filter(Boolean);
 
   if (segments.length === 0) {
-    throw new Error('Excluded folder rules cannot be empty.');
+    throw new Error(t('settings.general.errors.excludedFoldersEmpty'));
   }
 
   if (segments.some((segment) => segment === '.' || segment === '..')) {
@@ -1551,9 +1710,6 @@ const dismissedStoriesAnnouncement = ref(loadDismissedStoriesNotice(STORIES_ANNO
 const dismissedCarouselsAnnouncement = ref(loadDismissedStoriesNotice(CAROUSELS_ANNOUNCEMENT_STORAGE_KEY));
 const dismissedPlacesOnboardingBanner = ref(loadDismissedStoriesNotice(PLACES_ONBOARDING_STORAGE_KEY));
 
-function wait(milliseconds: number) {
-  return new Promise((resolve) => window.setTimeout(resolve, milliseconds));
-}
 
 function formatCount(value: number) {
   return new Intl.NumberFormat(locale.value).format(value);
@@ -1708,7 +1864,12 @@ function syncExcludedFoldersFromSaved() {
 }
 
 const scan = computed(() => appStore.stats?.scan ?? null);
-const lastCompletedScan = computed(() => adminStats.value?.lastScan ?? scan.value?.lastCompletedScan ?? null);
+const lastCompletedScan = computed(() => {
+  const latest = scan.value?.lastCompletedScan;
+  const admin = adminStats.value?.lastScan;
+  if (admin && (!latest || (latest.id === admin.id && !latest.error_text && !latest.warning_text))) return admin;
+  return latest ?? null;
+});
 const activeScanReason = computed(() => scan.value?.scanReason ?? null);
 const supportedLocaleOptions = computed<Array<{ id: SupportedLocale; label: string }>>(() =>
   SUPPORTED_LOCALES.map((locale) => ({
@@ -2030,35 +2191,27 @@ const showPlacesOnboardingBanner = computed(
     placesStore.status?.prepared === false &&
     !dismissedPlacesOnboardingBanner.value
 );
-const scanActionDisabled = computed(
-  () =>
-    waitingForInitialStatus.value ||
-    appStore.isLibraryUnavailable ||
-    appStore.isLibraryRebuildRequired ||
-    appStore.isScanning ||
-    requestingScan.value ||
-    rebuilding.value ||
-    rebuildingThumbnails.value
+const libraryWorkActive = computed(
+  () => appStore.isScanning || requestingScan.value || rebuilding.value || rebuildingThumbnails.value
 );
+const heicImportWorkPending = computed(() => libraryWorkActive.value || heicImportSetting.value?.libraryWorkPending);
+const heicImportDisabled = computed(() =>
+  !heicImportSetting.value || heicImportSetting.value.managedByEnvironment ||
+  heicImportWorkPending.value || savingHeicImport.value
+);
+const heicImportStatusMessage = computed(() => {
+  if (heicImportSetting.value?.managedByEnvironment) return t('settings.library.heicImport.managed');
+  if (savingHeicImport.value) return t('settings.library.heicImport.saving');
+  if (heicImportWorkPending.value) return t('settings.library.heicImport.busy');
+  if (!heicImportSetting.value && !heicImportLoadFailed.value) return t('settings.library.heicImport.loading');
+  if (heicImportSaved.value) return t('settings.library.heicImport.saved');
+  return '';
+});
 const rebuildActionDisabled = computed(
-  () =>
-    waitingForInitialStatus.value ||
-    appStore.isLibraryUnavailable ||
-    appStore.isScanning ||
-    requestingScan.value ||
-    rebuilding.value ||
-    rebuildingThumbnails.value
+  () => waitingForInitialStatus.value || appStore.isLibraryUnavailable || libraryWorkActive.value || savingHeicImport.value
 );
-const thumbnailRebuildActionDisabled = computed(
-  () =>
-    waitingForInitialStatus.value ||
-    appStore.isLibraryUnavailable ||
-    appStore.isLibraryRebuildRequired ||
-    appStore.isScanning ||
-    requestingScan.value ||
-    rebuilding.value ||
-    rebuildingThumbnails.value
-);
+const scanActionDisabled = computed(() => rebuildActionDisabled.value || appStore.isLibraryRebuildRequired);
+const thumbnailRebuildActionDisabled = scanActionDisabled;
 const rebuildCardStyle = computed(() =>
   appStore.isLibraryRebuildRequired
     ? 'background: radial-gradient(circle at top right, rgba(210,161,51,0.2), transparent 42%), linear-gradient(180deg, var(--surface) 0%, color-mix(in srgb, var(--surface) 88%, #fff3c3 12%) 100%);'
@@ -2094,12 +2247,19 @@ const statusLabel = computed(() => {
 
   return t('settings.library.statusLabel.ready');
 });
-const scanButtonLabel = computed(() => {
-  if (scanProgressActive.value) {
+const scanChangesButtonLabel = computed(() => {
+  if (scanProgressActive.value && selectedScanMode.value === 'changes') {
     return t('settings.library.scanButton.active');
   }
 
-  return t('settings.library.scanButton.idle');
+  return t('settings.library.scanButton.changes');
+});
+const scanRepairButtonLabel = computed(() => {
+  if (scanProgressActive.value && selectedScanMode.value === 'repair') {
+    return t('settings.library.scanButton.active');
+  }
+
+  return t('settings.library.scanButton.repair');
 });
 const scanActionNote = computed(() => {
   if (waitingForInitialStatus.value) {
@@ -2119,6 +2279,14 @@ const scanActionNote = computed(() => {
   }
 
   if (scanProgressActive.value) {
+    if (selectedScanMode.value === 'repair') {
+      return t('settings.library.scanActionNote.progressRepair');
+    }
+
+    if (selectedScanMode.value === 'changes') {
+      return t('settings.library.scanActionNote.progressChanges');
+    }
+
     return t('settings.library.scanActionNote.progress');
   }
 
@@ -2308,31 +2476,39 @@ const viewerAccessButtonLabel = computed(() => {
 const storageLabel = computed(() =>
   appStore.isLibraryUnavailable ? t('settings.status.storage.unavailable') : t('settings.status.storage.available')
 );
+const statusScan = computed(() => {
+  const id = route.query.scan;
+  return typeof id === 'string'
+    ? scan.value?.recentIssues?.find(result => String(result.id) === id) ?? lastCompletedScan.value
+    : lastCompletedScan.value;
+});
 const lastScanStatus = computed(() => {
-  if (!lastCompletedScan.value) {
+  if (!statusScan.value) {
     return t('settings.status.lastScan.statusValues.none');
   }
 
-  switch (lastCompletedScan.value.status) {
+  switch (statusScan.value.status) {
     case 'completed':
       return t('settings.status.lastScan.statusValues.completed');
     case 'completed_with_errors':
       return t('settings.status.lastScan.statusValues.completedWithErrors');
     case 'failed':
       return t('settings.status.lastScan.statusValues.failed');
+    case 'cancelled':
+      return t('scanActivity.cancelled');
     case 'running':
       return t('settings.status.lastScan.statusValues.running');
     default:
-      return lastCompletedScan.value.status.replaceAll('_', ' ');
+      return statusScan.value.status.replaceAll('_', ' ');
   }
 });
-const lastScanFinishedAt = computed(() => formatDateTime(lastCompletedScan.value?.finished_at));
+const lastScanFinishedAt = computed(() => formatDateTime(statusScan.value?.finished_at));
 const lastScanChangeSummary = computed(() => {
-  if (!lastCompletedScan.value) {
+  if (!statusScan.value) {
     return `${formatCount(0)} ${t('settings.status.lastScan.changeValues.new')}\n${formatCount(0)} ${t('settings.status.lastScan.changeValues.updated')}\n${formatCount(0)} ${t('settings.status.lastScan.changeValues.removed')}`;
   }
 
-  return `${formatCount(lastCompletedScan.value.new_files)} ${t('settings.status.lastScan.changeValues.new')}\n${formatCount(lastCompletedScan.value.updated_files)} ${t('settings.status.lastScan.changeValues.updated')}\n${formatCount(lastCompletedScan.value.removed_files)} ${t('settings.status.lastScan.changeValues.removed')}`;
+  return `${formatCount(statusScan.value.new_files)} ${t('settings.status.lastScan.changeValues.new')}\n${formatCount(statusScan.value.updated_files)} ${t('settings.status.lastScan.changeValues.updated')}\n${formatCount(statusScan.value.removed_files)} ${t('settings.status.lastScan.changeValues.removed')}`;
 });
 const showScanErrorNotice = computed(() => {
   if (appStore.isLibraryUnavailable || appStore.isScanning) {
@@ -2543,7 +2719,7 @@ function dismissPlacesOnboardingBanner() {
 }
 
 function openPlacesTab() {
-  currentCategory.value = 'places';
+  return router.push(categoryLocation('places'));
 }
 
 function toggleStoriesAnnouncementStructure() {
@@ -2734,8 +2910,8 @@ function toggleCarouselsModeSetting() {
 }
 
 function toggleAllowDownloadsSetting() {
+  clearGeneralSettingsFeedback();
   allowDownloads.value = !allowDownloads.value;
-  void saveGeneralSettings();
 }
 
 function chooseCarouselsMigrationMode(value: boolean) {
@@ -2781,13 +2957,14 @@ async function saveGeneralSettings() {
   const shouldSaveFolderOrder = folderImageOrderDirty.value;
   const shouldSaveNestedFolderTitle = nestedFolderTitleDirty.value;
   const shouldSaveAnyDefault =
-    shouldSaveLocale || shouldSaveHome || shouldSaveReels || shouldSaveFolderOrder || shouldSaveNestedFolderTitle;
+    shouldSaveLocale || shouldSaveHome || shouldSaveReels || shouldSaveFolderOrder || shouldSaveNestedFolderTitle || shouldSaveAllowDownloads;
   const savedDefaultCount = [
     shouldSaveLocale,
     shouldSaveHome,
     shouldSaveReels,
     shouldSaveFolderOrder,
-    shouldSaveNestedFolderTitle
+    shouldSaveNestedFolderTitle,
+    shouldSaveAllowDownloads
   ].filter(Boolean).length;
   const savedParts: string[] = [];
   const savedFolderRuleCount = [shouldSaveExcludedFolders, shouldSaveStories, shouldSaveCarousels].filter(Boolean).length;
@@ -2952,6 +3129,8 @@ async function saveGeneralSettings() {
         'success',
         t('settings.general.feedback.nestedFolderTitleSaved', { label: selectedNestedFolderTitleOption.value.label })
       );
+    } else if (shouldSaveAllowDownloads) {
+      setGeneralSettingsFeedback('success', t('settings.general.feedback.allowDownloadsSaved'));
     }
   } catch (error) {
     await appStore.fetchStats({ background: true }).catch(() => {});
@@ -2974,21 +3153,6 @@ async function saveGeneralSettings() {
   }
 }
 
-async function warmScanStatus() {
-  for (let attempt = 0; attempt < 12; attempt += 1) {
-    await wait(attempt === 0 ? 150 : 250);
-
-    try {
-      await appStore.fetchStats({ background: true });
-    } catch {
-      // The rescan request may win the race; keep polling until scan state flips or the request finishes.
-    }
-
-    if (appStore.stats?.scan.isScanning) {
-      return;
-    }
-  }
-}
 
 async function loadAdminStats() {
   adminStats.value = await fetchAdminStats();
@@ -2998,18 +3162,77 @@ async function loadAdminStats() {
   }
 }
 
-async function runManualScan() {
+async function saveHeicImportSetting() {
+  const setting = heicImportSetting.value;
+  if (!setting || heicImportDisabled.value) return;
+
+  heicImportRevision++;
+  savingHeicImport.value = true;
+  heicImportSaved.value = false;
+  heicImportError.value = '';
+
+  try {
+    heicImportSetting.value = await updateHeicImportSetting(!setting.enabled);
+    heicImportSaved.value = true;
+    // Refresh the root-media notice using the new import preference.
+    void appStore.fetchStats({ background: true });
+  } catch {
+    heicImportError.value = t('settings.library.heicImport.saveError');
+  } finally {
+    savingHeicImport.value = false;
+  }
+}
+
+watch(currentCategory, (category, _previous, onCleanup) => {
+  if (category !== 'library') return;
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let stopped = false;
+  onCleanup(() => {
+    stopped = true;
+    clearTimeout(timer);
+  });
+
+  async function refreshHeicImportSetting() {
+    const revision = heicImportRevision;
+    if (!savingHeicImport.value) {
+      try {
+        const setting = await fetchHeicImportSetting();
+        if (!stopped && revision === heicImportRevision) {
+          heicImportSetting.value = setting;
+          heicImportLoadFailed.value = false;
+        }
+      } catch {
+        if (!stopped && revision === heicImportRevision && !heicImportSetting.value) {
+          heicImportLoadFailed.value = true;
+        }
+      }
+    }
+    if (!stopped) timer = setTimeout(refreshHeicImportSetting, 2000);
+  }
+
+  void refreshHeicImportSetting();
+}, { immediate: true });
+
+async function runManualScan(mode: 'changes' | 'repair' = 'changes') {
   if (scanActionDisabled.value) {
     return;
   }
 
   requestingScan.value = true;
+  selectedScanMode.value = mode;
   scanError.value = null;
 
+  const surface = router.currentRoute.value.fullPath;
   try {
-    const request = triggerManualScan();
-    void warmScanStatus();
-    await request;
+    const request = triggerManualScan({
+      repairDerivatives: mode === 'repair'
+    });
+    appStore.scanStatusPending();
+    const response = await request;
+    appStore.showScanCompletion(response?.lastScan ?? null,
+      router.currentRoute.value.fullPath === surface ? surface : null);
+    await appStore.refreshScanProgress();
     await appStore.fetchStats({ background: true });
     await loadAdminStats().catch(() => {});
     await Promise.all([foldersStore.fetchFolders(true), feedStore.loadInitial(true)]);
@@ -3017,6 +3240,7 @@ async function runManualScan() {
     scanError.value = error instanceof Error ? error.message : t('settings.library.errors.startScan');
   } finally {
     requestingScan.value = false;
+    selectedScanMode.value = null;
   }
 }
 
@@ -3035,10 +3259,14 @@ async function runLibraryRebuild() {
   momentsStore.resetForRebuild();
   viewerStore.reset();
 
+  const surface = router.currentRoute.value.fullPath;
   try {
     const request = triggerLibraryRebuild();
-    void warmScanStatus();
-    await request;
+    appStore.scanStatusPending();
+    const response = await request;
+    appStore.showScanCompletion(response?.lastScan ?? null,
+      router.currentRoute.value.fullPath === surface ? surface : null);
+    await appStore.refreshScanProgress();
     await appStore.fetchStats({ background: true });
     await loadAdminStats().catch(() => {});
     await Promise.all([
@@ -3056,6 +3284,17 @@ async function runLibraryRebuild() {
   }
 }
 
+async function refreshAfterVideoDeliveryChange() {
+  previewOverviewRevision.value++;
+  useReelsStore().reset();
+  await Promise.allSettled([
+    appStore.fetchStats({ background: true }),
+    foldersStore.fetchFolders(true),
+    feedStore.loadInitial(true),
+    momentsStore.fetchMoments(true)
+  ]);
+}
+
 async function runThumbnailRebuild() {
   if (thumbnailRebuildActionDisabled.value) {
     return;
@@ -3065,10 +3304,14 @@ async function runThumbnailRebuild() {
   thumbnailRebuildError.value = null;
   confirmThumbnailRebuildOpen.value = false;
 
+  const surface = router.currentRoute.value.fullPath;
   try {
     const request = triggerThumbnailRebuild();
-    void warmScanStatus();
-    await request;
+    appStore.scanStatusPending();
+    const response = await request;
+    appStore.showScanCompletion(response?.lastScan ?? null,
+      router.currentRoute.value.fullPath === surface ? surface : null);
+    await appStore.refreshScanProgress();
     await appStore.fetchStats({ background: true });
     await loadAdminStats().catch(() => {});
     await Promise.all([
@@ -3133,14 +3376,20 @@ watch(
     if (!carouselsModeHydrated.value || savingGeneralSettings.value || !carouselsModeDirty.value) {
       syncCarouselsModeFromSaved();
     }
-
-    if (!allowDownloadsHydrated.value || savingGeneralSettings.value || !allowDownloadsDirty.value) {
-      syncAllowDownloadsFromSaved();
-    }
   },
   {
     immediate: true
   }
+);
+
+watch(
+  () => [appStore.stats, appStore.loadingStats, savedAllowDownloads.value] as const,
+  ([stats, loadingStats]) => {
+    if (stats && !loadingStats && (!allowDownloadsHydrated.value || !allowDownloadsDirty.value)) {
+      syncAllowDownloadsFromSaved();
+    }
+  },
+  { immediate: true }
 );
 
 watch(

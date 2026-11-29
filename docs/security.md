@@ -1,13 +1,13 @@
 ---
 title: Security
-description: The real security posture of Foldergram, including admin/viewer/public access control, mutation trust checks, and local-only caveats.
+description: Password protection, folder shares, network exposure, and the limits to consider when hosting Foldergram.
 ---
 
 # Security
 
-Foldergram is built for local-only and self-hosted browsing.
-Its security model is intentionally narrow even though it now supports an
-optional admin/viewer/public access gate for homelab and LAN use.
+Foldergram is built for local-first, self-hosted browsing. The optional [Immich integration](./immich.md) uses an encrypted API credential and a server-side media proxy; remote cache access remains subject to authentication, membership, source visibility and share grants.
+You can enable password protection for a homelab or LAN installation. The
+access controls below apply to the library, generated media, and shared folders.
 
 ## What Foldergram assumes
 
@@ -36,8 +36,11 @@ When enabled:
 - in `viewer_access_mode=public`, safe read routes and generated media can be browsed anonymously
 - anonymous public JSON payloads omit local media paths, post source paths, and EXIF metadata, including nested carousel items
 - anonymous public favorites stay in the browser and never write into SQLite likes
-- authenticated API and media responses are marked `Cache-Control: no-store` and `Vary: Cookie`
-- the production service worker skips caching protected thumbnail and preview responses
+- authenticated JSON API responses are marked `Cache-Control: no-store` and `Vary: Cookie`
+- protected thumbnails and previews use private browser caching with `Vary: Cookie`; folder-share media always uses `private, no-store`
+- original media uses `Cache-Control: private, no-cache` with `Vary: Cookie` so browsers can revalidate and seek without making a mutable original shared-cacheable
+- when password protection is disabled, original media uses `public, no-cache` and generated derivatives may use public caching
+- the production service worker skips protected thumbnails, previews, and API playback requests
 - admin-only routes reject `viewer` and `anonymous` sessions with `403` or `401` depending on auth state
 
 Changing either stored password or the viewer-access mode rotates the session
@@ -48,8 +51,11 @@ the stored auth settings.
 
 Folder shares are narrower than viewer sessions. They grant read-only access to
 one folder through `/share/:slug` and do not unlock Home, feed search, Reels,
-Places, Likes, Collections, Trash, Settings, scans, rebuilds, captions, cover
-editing, delete actions, or original-file downloads.
+Places, Likes, Collections, Trash, Settings, scans, rebuilds, caption editing, cover
+editing, delete actions, or the library's original-file download route.
+
+Shared visitors can read post captions. Shared post responses omit local
+filesystem paths, EXIF and location metadata, and library-wide original URLs.
 
 Admins can create:
 
@@ -82,6 +88,29 @@ payloads. Shared folder payloads point to `/api/share/images/:id/thumbnail` and
 `/api/share/images/:id/preview`, and those routes check that the request has a
 grant for the image's folder before serving or lazily generating the derivative.
 
+Older videos can use `/api/originals/:id` during normal browsing. A folder
+share can serve its own generated preview for the same video.
+
+For streaming videos, a folder share uses its own playback URL. It can serve a
+compatible original for playback or convert the video into short sections.
+Foldergram checks the folder grant on each request, including requests for
+cached video. Playback responses use `private, no-store` with `Vary: Cookie`.
+Public viewer and demo modes can open and release playback sessions for videos
+they're allowed to watch. Preview cleanup requires admin access.
+
+## Download button visibility
+
+**Show download buttons** in **Settings → General Settings** is a presentation
+preference, enabled by default. Turning it off hides download buttons in the
+Home feed, post viewer, Reels, and stories. It does not revoke original-file
+access, block `GET /api/originals/:id?download=1`, hide **Open original file**,
+or prevent copying media that the browser can display or play.
+
+The preference can only be changed by an admin (or while password protection is
+disabled). Existing authentication, source restrictions, and folder-share grants
+continue to control media access. Do not use this setting as protection against
+downloading or as a reason to expose sensitive originals.
+
 ## Mutation protection
 
 All mutating API routes pass through `requireTrustedMutationRequest`.
@@ -89,7 +118,7 @@ All mutating API routes pass through `requireTrustedMutationRequest`.
 That middleware does two things:
 
 1. Requires `x-foldergram-intent: 1`
-2. Rejects non-loopback `Origin` or `Referer` values when those headers are present
+2. Validates `Origin` or `Referer` against the allowed app origins when those headers are present
 
 Allowed hostnames are:
 
@@ -129,9 +158,9 @@ Foldergram does not serve arbitrary filesystem paths from the client.
 
 `GET /api/originals/:id`:
 
-- looks up the post by numeric ID
-- resolves the stored absolute path
-- confirms that path is still within `GALLERY_ROOT`
+- looks up the physical media asset by its numeric `images.id`
+- resolves its path within the local source it belongs to
+- rejects paths outside the source's resolved root and symbolic links beneath that root
 - confirms the file still exists
 
 ### Scan error reports
@@ -147,7 +176,7 @@ when skip mode records supported-media failures.
 
 Delete flows resolve target files and directories inside configured roots before
 removing them. If a stored path falls outside the expected root, the operation
-throws instead of deleting blindly. Permanent deletion also rejects symbolic-link
+throws instead of deleting blindly. Permanent deletion of individual posts also rejects symbolic-link
 path components, verifies file and parent-directory identities around each
 filesystem mutation, and serializes its own scans, rebuilds, lazy derivative
 generation, recovery, and deletion work.
@@ -211,20 +240,27 @@ Use Foldergram like a local app:
 - do not assume the password layer and mutation checks are a full internet-facing security boundary
 - treat delete actions as destructive and permanent
 
+## Reverse proxy deployments
+
+Serving Foldergram directly is the fully supported default. A reverse proxy is
+optional, and it must not weaken the app's access checks.
+
+When proxying, keep these rules:
+
+- forward `Range`, `If-Range`, `If-None-Match`, `If-Modified-Since`, `Cookie`, and `Host` to Foldergram
+- allow `206` range responses and avoid buffering long video responses when the proxy supports streaming controls
+- do not ignore or rewrite `Cache-Control` on protected API or media endpoints
+- do not cache API responses by URL alone when cookies, roles, or folder-share grants affect access
+- do not alias `/thumbnails` or `/previews` to the generated directories unless the proxy enforces equivalent authorization, such as a correctly configured `auth_request`
+- keep original files and streaming requests behind Foldergram's access checks. Keep the HLS cache directory private.
+- set `CSRF_TRUSTED_ORIGINS` when the browser-visible origin differs from the upstream host seen by Express
+
+A cache or alias that skips Foldergram's authentication is not a supported
+performance optimization no matter how much it reduces load.
+
 ## A precise caveat about headers
 
 If a mutating request omits both `Origin` and `Referer`, the middleware still
 accepts it as long as `x-foldergram-intent: 1` is present. That is acceptable
 for the current local-only model, but it is one reason these checks should not
 be described as a full remote-hardening story.
-
-## What Foldergram does not try to be
-
-Foldergram is not attempting to be:
-
-- a cloud photo product
-- a multi-user NAS portal
-- a public media server with account management
-- a zero-trust network service
-
-The implementation is much closer to a private local gallery with a browser UI.

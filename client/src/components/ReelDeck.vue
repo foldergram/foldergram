@@ -2,19 +2,32 @@
   <section
     ref="scrollerElement"
     class="reel-deck"
-    aria-label="Reels feed"
+    :class="{ 'reel-deck--tail-portrait': lastItem && lastItem.height > lastItem.width }"
+    :style="{ '--reel-last-ratio': lastRatio }"
+    :aria-label="t('reels.view.feedAria')"
     @scroll="handleScroll"
   >
+    <div v-if="!items.length || awaitingActiveItem" class="reel-deck__panel reel-deck__panel--portrait" style="--reel-item-ratio: 0.5625">
+      <ReelStage :width="9" :height="16"><ReelSkeleton /></ReelStage>
+    </div>
     <div
-      v-for="item in items"
+      v-for="(item, index) in items"
+      v-show="!awaitingActiveItem"
       :key="item.id"
       :ref="setPanelRef(item.id)"
       class="reel-deck__panel"
+      :data-reel-id="item.id"
+      :class="{ 'reel-deck__panel--portrait': item.height > item.width }"
+      :style="{ '--reel-item-ratio': item.width > 0 && item.height > 0 ? item.width / item.height : 9 / 16 }"
     >
       <ReelPlayerCard
+        v-if="Math.abs(index - renderedActiveIndex) <= 2"
         :item="item"
         :folder="folderLookup.get(item.folderSlug) ?? null"
         :active="item.id === activeReelId"
+        :video-preparation="videoPreparation"
+        :next-video-playback-url="item.id === activeReelId ? items[index + 1]?.videoPlaybackUrl ?? undefined : undefined"
+        :external-metadata="externalMetadata"
       >
         <template v-if="item.id === activeReelId" #mobile-action-rail>
           <slot
@@ -26,24 +39,38 @@
       </ReelPlayerCard>
     </div>
 
-    <div v-if="loading && items.length > 0" class="reel-deck__status" role="status" aria-live="polite">
-      Loading more reels...
+    <div
+      v-if="loading && items.length > 0"
+      class="reel-deck__panel"
+      :class="{ 'reel-deck__panel--portrait': lastItem && lastItem.height > lastItem.width }"
+      :style="{ '--reel-item-ratio': lastRatio }"
+      role="status"
+      :aria-label="t('reels.view.loadingMore')"
+    >
+      <ReelStage :width="lastItem?.width ?? 9" :height="lastItem?.height ?? 16"><ReelSkeleton :loading-more="true" /></ReelStage>
     </div>
   </section>
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type ComponentPublicInstance } from 'vue';
+import { useI18n } from 'vue-i18n';
 
 import type { FeedItem, FolderSummary } from '../types/api';
+import { ReelVideoPreparation } from '../utils/local-video-provider';
 import { getActiveReelId, shouldPrefetchReels } from '../utils/reels';
 import ReelPlayerCard from './ReelPlayerCard.vue';
+import ReelStage from './ReelStage.vue';
+import ReelSkeleton from './ReelSkeleton.vue';
+
+const { t } = useI18n();
 
 const props = defineProps<{
   items: FeedItem[];
   folders: FolderSummary[];
   activeReelId: number | null;
   loading?: boolean;
+  externalMetadata?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -53,7 +80,19 @@ const emit = defineEmits<{
 
 const scrollerElement = ref<HTMLElement | null>(null);
 const panelElements = new Map<number, HTMLElement>();
+const videoPreparation = new ReelVideoPreparation();
 const folderLookup = computed(() => new Map(props.folders.map((folder) => [folder.slug, folder])));
+// Keep all panels' snap geometry, but mount media players only near the
+// active panel. Full-library Random/Recent paging must not mount 1,000 videos.
+const renderedActiveIndex = computed(() => {
+  const index = props.items.findIndex(item => item.id === props.activeReelId);
+  return index >= 0 ? index : 0;
+});
+const awaitingActiveItem = computed(() => props.activeReelId !== null && !props.items.some(item => item.id === props.activeReelId));
+const lastItem = computed(() => props.items.at(-1) ?? null);
+const lastRatio = computed(() => lastItem.value && lastItem.value.width > 0 && lastItem.value.height > 0
+  ? lastItem.value.width / lastItem.value.height
+  : 9 / 16);
 
 let resizeObserver: ResizeObserver | null = null;
 let scrollFrame = 0;
@@ -81,10 +120,13 @@ function updateActiveReel() {
   scrollFrame = 0;
 
   const scroller = scrollerElement.value;
-  if (!scroller || props.items.length === 0) {
+  if (!scroller || props.items.length === 0 || awaitingActiveItem.value) {
     return;
   }
 
+  const { scrollPaddingTop, scrollPaddingBottom } = getComputedStyle(scroller);
+  const topInset = parseFloat(scrollPaddingTop) || 0;
+  const bottomInset = parseFloat(scrollPaddingBottom) || 0;
   const activeReelId = getActiveReelId(
     props.items
       .map((item) => {
@@ -100,8 +142,8 @@ function updateActiveReel() {
         };
       })
       .filter((panel): panel is { id: number; offsetTop: number; offsetHeight: number } => panel !== null),
-    scroller.scrollTop,
-    scroller.clientHeight
+    scroller.scrollTop + topInset,
+    scroller.clientHeight - topInset - bottomInset
   );
   if (activeReelId === null) {
     return;
@@ -171,7 +213,7 @@ function handleScroll() {
   scheduleActiveUpdate();
 }
 
-function scrollToIndex(index: number) {
+function scrollToIndex(index: number, behavior: ScrollBehavior = 'smooth') {
   const nextItem = props.items[index];
   const scroller = scrollerElement.value;
   if (!nextItem || !scroller) {
@@ -183,9 +225,10 @@ function scrollToIndex(index: number) {
     return;
   }
 
+  const topInset = parseFloat(getComputedStyle(scroller).scrollPaddingTop) || 0;
   scroller.scrollTo({
-    top: panel.offsetTop,
-    behavior: 'smooth'
+    top: panel.offsetTop - topInset,
+    behavior
   });
 }
 
@@ -202,6 +245,9 @@ function navigateByOffset(offset: number) {
   const nextIndex = Math.min(props.items.length - 1, Math.max(0, activeIndex + offset));
   if (nextIndex === activeIndex) {
     wheelDeltaAccumulator = 0;
+    // A bounded overlap batch can add no panels. Allow a deliberate Next
+    // interaction at the tail to resume fetching from its advanced cursor.
+    if (offset > 0) emit('prefetch', activeIndex);
     return;
   }
 
@@ -209,6 +255,14 @@ function navigateByOffset(offset: number) {
   wheelDeltaAccumulator = 0;
   scheduleNavigationFallbackUnlock();
   scrollToIndex(nextIndex);
+}
+
+function scrollToReel(id: number) {
+  const index = props.items.findIndex((item) => item.id === id);
+  if (index >= 0) {
+    scrollToIndex(index, 'instant');
+    scheduleActiveUpdate();
+  }
 }
 
 function goToPrevious() {
@@ -304,7 +358,11 @@ onMounted(async () => {
   }
 
   window.addEventListener('keydown', handleKeydown);
-  scheduleActiveUpdate();
+  if (props.activeReelId !== null) {
+    scrollToReel(props.activeReelId);
+  } else {
+    scheduleActiveUpdate();
+  }
 });
 
 onBeforeUnmount(() => {
@@ -322,16 +380,20 @@ onBeforeUnmount(() => {
 defineExpose({
   goToPrevious,
   goToNext,
-  navigateByWheel
+  navigateByWheel,
+  scrollToReel
 });
 </script>
 
 <style scoped>
 .reel-deck {
+  position: relative;
   height: 100%;
+  padding-block: var(--reel-deck-top-inset, 0px) var(--reel-deck-bottom-inset, 0px);
   overflow-y: auto;
   overscroll-behavior-y: contain;
   scroll-snap-type: y mandatory;
+  scroll-padding-block: var(--reel-deck-top-inset, 0px) var(--reel-deck-bottom-inset, 0px);
   scroll-behavior: smooth;
   scrollbar-width: none;
 }
@@ -343,17 +405,39 @@ defineExpose({
 .reel-deck__panel {
   display: grid;
   place-items: center;
-  min-height: 100%;
+  /* Square and landscape panels always occupy a full scrolling viewport.
+     Only portrait panels on portrait desktop viewports may be shorter. */
+  height: 100cqh;
+  min-height: 100cqh;
   scroll-snap-align: start;
   scroll-snap-stop: always;
 }
 
-.reel-deck__status {
-  padding: 0.75rem 0 1.5rem;
-  text-align: center;
-  font-size: 0.78rem;
-  font-weight: 700;
-  letter-spacing: 0.03em;
-  color: rgba(255, 255, 255, 0.68);
+.reel-deck__panel + .reel-deck__panel {
+  margin-block-start: var(--reel-deck-panel-gap, 0px);
 }
+
+/* The snap geometry belongs to each item and never changes when another Reel becomes active. */
+@media (min-width: 768px) and (orientation: portrait) {
+  .reel-deck__panel--portrait {
+    --reel-portrait-panel-height: min(
+      calc(88cqh - var(--reel-deck-top-inset, 1rem) - var(--reel-deck-panel-gap, 2rem)),
+      calc(var(--reels-desktop-stage-width) / var(--reel-item-ratio))
+    );
+    height: var(--reel-portrait-panel-height);
+    min-height: var(--reel-portrait-panel-height);
+  }
+
+  /* Give the last portrait Reel enough room to snap into view, without affecting earlier panels. */
+  .reel-deck--tail-portrait {
+    --reel-deck-bottom-inset: max(
+      0px,
+      calc(100cqh - var(--reel-deck-top-inset, 1rem) - min(
+        calc(88cqh - var(--reel-deck-top-inset, 1rem) - var(--reel-deck-panel-gap, 2rem)),
+        calc(var(--reels-desktop-stage-width) / var(--reel-last-ratio))
+      ))
+    );
+  }
+}
+
 </style>

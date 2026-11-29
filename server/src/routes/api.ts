@@ -1,4 +1,10 @@
+import { authorizedImage, imageFolderIds, serveRemoteMedia } from '../immich/media.js';
+import { isImmichSource, isSourceVisible, isLocalOriginalUnavailable } from '../sources/local-source.js';
+import { appSettingsRepository, imageRepository, folderRepository, postRepository, scanRunRepository } from '../db/repositories.js';
+import { HEIC_IMPORT_ENABLED_SETTING_KEY } from '../constants/app-setting-keys.js';
+import { getHeicImportSetting } from '../services/heic/import-setting.js';
 import express from 'express';
+import { getAppearance, saveAppearance, saveAppearanceTheme } from '../services/appearance-service.js';
 import { z } from 'zod';
 
 import { AUTH_PASSWORD_MAX_LENGTH, AUTH_PASSWORD_MIN_LENGTH, authService } from '../services/auth-service.js';
@@ -13,9 +19,24 @@ import { createRateLimiter } from '../middleware/rate-limit.js';
 import { LIBRARY_REBUILD_REQUIRED_MESSAGE, scannerService } from '../services/scanner-service.js';
 import { storageService } from '../services/storage-service.js';
 import { watcherService } from '../services/watcher-service.js';
+import { applyOriginalMediaHeaders } from '../utils/media-response.js';
+import { REEL_CURSOR_MAX_LENGTH } from '../utils/reels-utils.js';
 import { serveDerivativeForImage } from './lazy-derivatives.js';
+import { registerVideoPlaybackRoutes } from './video-playback.js';
+import { videoPreviewReclamation } from '../services/video-preview-reclamation.js';
 
 const router = express.Router();
+
+router.get('/appearance', (_request, response) => {
+  response.setHeader('Cache-Control', 'no-store');
+  response.json(getAppearance());
+});
+router.put('/admin/settings/appearance', requireCapability('canAccessSettings', 'Admin access is required.'), (request, response) => {
+  response.json(saveAppearance(request.body));
+});
+router.patch('/admin/settings/appearance', requireCapability('canAccessSettings', 'Admin access is required.'), (request, response) => {
+  response.json(saveAppearanceTheme(request.body));
+});
 
 const paginationQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
@@ -24,6 +45,14 @@ const paginationQuerySchema = z.object({
 const mediaTypeQuerySchema = z.object({
   mediaType: z.enum(['image', 'video']).optional()
 });
+const folderDirectoryQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).max(Math.floor(Number.MAX_SAFE_INTEGER / 200)).default(1),
+  limit: z.coerce.number().int().min(1).max(200).default(50),
+  q: z.string().trim().max(160).optional(),
+  pathPrefix: z.string().min(1).max(4096).optional(),
+  sort: z.enum(['recent-desc', 'images-desc', 'name-asc', 'name-desc', 'path-asc']).default('recent-desc')
+});
+const FOLDER_DIRECTORY_QUERY_KEYS = ['page', 'limit', 'q', 'sort', 'pathPrefix'] as const;
 const originalMediaQuerySchema = z.object({
   download: z.preprocess((value) => {
     if (value === undefined) {
@@ -64,9 +93,10 @@ const feedQuerySchema = paginationQuerySchema.extend({
 });
 const reelsQuerySchema = paginationQuerySchema.extend({
   mode: z.enum(['recommended', 'recent', 'random']).default('recommended'),
-  seed: z.coerce.number().int().nonnegative().optional(),
+  seed: z.coerce.number().int().nonnegative().max(0xffffffff).optional(),
   lastFolder: z.string().trim().min(1).max(240).optional(),
-  recentFolders: z.string().trim().max(2400).optional()
+  recentFolders: z.string().trim().max(2400).optional(),
+  cursor: z.string().trim().min(1).max(REEL_CURSOR_MAX_LENGTH).optional()
 });
 const mediaSearchQuerySchema = paginationQuerySchema.extend({
   q: z.string().trim().min(1).max(160)
@@ -74,8 +104,9 @@ const mediaSearchQuerySchema = paginationQuerySchema.extend({
 const homeFeedDefaultBodySchema = z.object({
   defaultMode: z.enum(['recent', 'rediscover', 'random'])
 });
+const heicImportBodySchema = z.object({ enabled: z.boolean() }).strict();
 const appLocaleBodySchema = z.object({
-  defaultLocale: z.enum(['en', 'es', 'zh'])
+  defaultLocale: z.enum(['en', 'es', 'zh', 'de'])
 });
 const reelsFeedDefaultBodySchema = z.object({
   defaultMode: z.enum(['recommended', 'recent', 'random'])
@@ -98,6 +129,16 @@ const excludedFoldersBodySchema = z.object({
 const collectionBodySchema = z.object({
   name: z.string().trim().min(1).max(80)
 });
+export const manualRescanBodySchema = z.object({
+  repairDerivatives: z.boolean().optional()
+});
+const acknowledgeScanIssuesBodySchema = z.object({
+  results: z.array(z.object({
+    id: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+    started_at: z.string().datetime({ offset: true }),
+    finished_at: z.string().datetime({ offset: true })
+  }).strict()).min(1).max(10)
+}).strict();
 
 const slugSchema = z.object({
   slug: z.string().min(1).max(240)
@@ -230,6 +271,7 @@ export const authRequestBodySchemas = {
 };
 
 export const settingsRequestBodySchemas = {
+  heicImport: heicImportBodySchema,
   homeFeedDefault: homeFeedDefaultBodySchema,
   appLocale: appLocaleBodySchema,
   reelsFeedDefault: reelsFeedDefaultBodySchema,
@@ -502,10 +544,17 @@ router.get('/reels', (request, response) => {
     : [];
 
   response.json(
-    galleryService.getReels(query.page, query.limit, query.mode, query.seed, {
-      lastOpenedFolderSlug: query.lastFolder ?? null,
-      recentOpenedFolderSlugs
-    })
+    galleryService.getReels(
+      query.page,
+      query.limit,
+      query.mode,
+      query.seed,
+      {
+        lastOpenedFolderSlug: query.lastFolder ?? null,
+        recentOpenedFolderSlugs
+      },
+      query.cursor
+    )
   );
 });
 
@@ -615,10 +664,26 @@ router.get('/feed/moments/:id', (request, response) => {
   response.json(payload);
 });
 
-router.get('/folders', (_request, response) => {
-  response.json({
-    items: galleryService.listFolders()
-  });
+router.get('/folders', (request, response) => {
+  const usesDirectoryQuery = FOLDER_DIRECTORY_QUERY_KEYS.some((key) => Object.hasOwn(request.query, key));
+
+  if (!usesDirectoryQuery) {
+    response.json({
+      items: galleryService.listFolders()
+    });
+    return;
+  }
+
+  const query = folderDirectoryQuerySchema.parse(request.query);
+  response.json(
+    galleryService.listFolderDirectory({
+      page: query.page,
+      limit: query.limit,
+      search: query.q,
+      pathPrefix: query.pathPrefix,
+      sort: query.sort
+    })
+  );
 });
 
 router.get('/folders/:slug', (request, response) => {
@@ -886,7 +951,17 @@ router.get('/share/images/:id', (request, response) => {
     return;
   }
 
-  if (!ensureShareFolderAccess(request, response, image.folderId)) {
+  const post = postRepository.findById(image.id);
+  if (post && isImmichSource(post.source_id)) {
+    const media = postRepository.listImageRecords(post.id)[0];
+    const granted = media && imageFolderIds(media.id).find(id => folderShareService.getFolderGrant(request,id));
+    if (!media || !authorizedImage(request,media,true) || !granted) { sendShareAccessDenied(response); return; }
+    const folder = folderRepository.getById(granted)!;
+    image.folderId=folder.id; image.folderSlug=folder.slug; image.folderName=folder.name;
+    image.nextImageId=null; image.previousImageId=null;
+    if ('nextPostId' in image) image.nextPostId=null;
+    if ('previousPostId' in image) image.previousPostId=null;
+  } else if (!ensureShareFolderAccess(request, response, image.folderId)) {
     return;
   }
 
@@ -903,11 +978,30 @@ router.get('/share/posts/:id', (request, response) => {
     return;
   }
 
-  if (!ensureShareFolderAccess(request, response, image.folderId)) {
+  const post = postRepository.findById(image.id);
+  if (post && isImmichSource(post.source_id)) {
+    const media = postRepository.listImageRecords(post.id)[0];
+    const granted = media && imageFolderIds(media.id).find(id => folderShareService.getFolderGrant(request,id));
+    if (!media || !authorizedImage(request,media,true) || !granted) { sendShareAccessDenied(response); return; }
+    const folder = folderRepository.getById(granted)!;
+    image.folderId=folder.id; image.folderSlug=folder.slug; image.folderName=folder.name;
+    image.nextImageId=null; image.previousImageId=null;
+    if ('nextPostId' in image) image.nextPostId=null;
+    if ('previousPostId' in image) image.previousPostId=null;
+  } else if (!ensureShareFolderAccess(request, response, image.folderId)) {
     return;
   }
 
   response.json(image);
+});
+
+registerVideoPlaybackRoutes(router, (request, response, image) => {
+  const derivative = galleryService.getShareDerivativeImage(image.id);
+  if (!derivative) {
+    response.status(404).json({ message: 'Shared video not found.' });
+    return false;
+  }
+  return ensureShareFolderAccess(request, response, derivative.folder_id);
 });
 
 router.get('/share/images/:id/thumbnail', async (request, response) => {
@@ -919,10 +1013,12 @@ router.get('/share/images/:id/thumbnail', async (request, response) => {
     return;
   }
 
-  if (!ensureShareFolderAccess(request, response, image.folder_id)) {
+  if (isImmichSource(image.source_id) ? !authorizedImage(request,image,true) : !ensureShareFolderAccess(request, response, image.folder_id)) {
+    if (isImmichSource(image.source_id)) sendShareAccessDenied(response);
     return;
   }
 
+  if (isImmichSource(image.source_id)) { await serveRemoteMedia(request,response,image,'thumbnail',true); return; }
   await serveDerivativeForImage(response, image, 'thumbnail', { noStore: true });
 });
 
@@ -935,10 +1031,12 @@ router.get('/share/images/:id/preview', async (request, response) => {
     return;
   }
 
-  if (!ensureShareFolderAccess(request, response, image.folder_id)) {
+  if (isImmichSource(image.source_id) ? !authorizedImage(request,image,true) : !ensureShareFolderAccess(request, response, image.folder_id)) {
+    if (isImmichSource(image.source_id)) sendShareAccessDenied(response);
     return;
   }
 
+  if (isImmichSource(image.source_id)) { await serveRemoteMedia(request,response,image,'preview',true); return; }
   await serveDerivativeForImage(response, image, 'preview', { noStore: true });
 });
 
@@ -1104,9 +1202,9 @@ router.get('/trash/images', requireCapability('canDeleteMedia', 'Admin access is
 
 router.get(['/posts/:id', '/images/:id'], (request, response) => {
   const params = imageIdSchema.parse(request.params);
-  const query = mediaTypeQuerySchema.parse(request.query);
+  const query = mediaTypeQuerySchema.extend({folder:z.string().min(1).max(240).optional()}).parse(request.query);
   const isLegacyImageAlias = request.path.includes('/images/');
-  const image = galleryService.getImageDetail(params.id, query.mediaType, { isLegacyImageAlias });
+  const image = galleryService.getImageDetail(params.id, query.mediaType, { isLegacyImageAlias, folderSlug:query.folder });
 
   if (!image) {
     response.status(404).json({ message: 'Post not found' });
@@ -1258,14 +1356,28 @@ router.delete(['/posts/:id', '/images/:id'], requireCapability('canDeleteMedia',
   });
 });
 
-router.get('/originals/:id', (request, response) => {
+router.get('/originals/:id', async (request, response) => {
   const params = imageIdSchema.parse(request.params);
   const query = originalMediaQuerySchema.parse(request.query);
+  const remote = imageRepository.getById(params.id);
+  if (remote && isImmichSource(remote.source_id)) {
+    if (query.download) response.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(remote.filename)}`);
+    await serveRemoteMedia(request,response,remote,'original'); return;
+  }
   const originalMedia = galleryService.getOriginalMediaFile(params.id);
 
   if (!originalMedia) {
+    if (remote && isSourceVisible(remote.source_id) && !remote.is_deleted && !remote.is_trashed && isLocalOriginalUnavailable(remote.source_id)) {
+      response.status(503).json({ message: 'The local source is unavailable. Check its drive or mount.' });
+      return;
+    }
     response.status(404).json({ message: 'Original media not found' });
     return;
+  }
+
+  applyOriginalMediaHeaders(response);
+  if (remote?.mime_type === 'image/heic' || remote?.mime_type === 'image/heif') {
+    response.setHeader('Content-Type', remote.mime_type);
   }
 
   if (query.download) {
@@ -1282,6 +1394,50 @@ const adminMutationRateLimiter = createRateLimiter({
   message: 'Too many administrative requests. Please try again in a minute.'
 });
 
+router.post(
+  '/admin/scan-issues/acknowledge',
+  requireCapability('canAccessSettings', 'Admin access is required.'),
+  adminMutationRateLimiter,
+  (request, response) => {
+    const { results } = acknowledgeScanIssuesBodySchema.parse(request.body);
+    scanRunRepository.acknowledgeIssues(results);
+    response.json({ ok: true });
+  }
+);
+
+router.get(
+  '/admin/settings/heic-import',
+  requireCapability('canAccessSettings', 'Admin access is required.'),
+  (_request, response) => {
+    response.json({
+      ...getHeicImportSetting(),
+      libraryWorkPending: scannerService.hasPendingLibraryWork()
+    });
+  }
+);
+
+router.put(
+  '/admin/settings/heic-import',
+  requireCapability('canAccessSettings', 'Admin access is required.'),
+  adminMutationRateLimiter,
+  (request, response) => {
+    const { enabled } = heicImportBodySchema.parse(request.body);
+
+    if (getHeicImportSetting().managedByEnvironment) {
+      response.status(409).json({ message: 'HEIC imports are managed by environment configuration.' });
+      return;
+    }
+
+    if (scannerService.hasPendingLibraryWork()) {
+      response.status(409).json({ message: 'Wait for the current scan or rebuild to finish.' });
+      return;
+    }
+
+    appSettingsRepository.set(HEIC_IMPORT_ENABLED_SETTING_KEY, enabled ? '1' : '0');
+    response.json({ ...getHeicImportSetting(), libraryWorkPending: false });
+  }
+);
+
 const requireNoScanInProgress = (_request: express.Request, response: express.Response, next: express.NextFunction) => {
   if (scannerService.getProgress().isScanning) {
     response.status(429).json({
@@ -1293,20 +1449,35 @@ const requireNoScanInProgress = (_request: express.Request, response: express.Re
 };
 
 router.post(
+  '/admin/scan-operations/:id/:action',
+  requireCapability('canManageLibrary', 'Admin access is required.'),
+  (request, response) => {
+    const id = z.string().uuid().parse(request.params.id);
+    const action = z.enum(['pause', 'resume', 'cancel']).parse(request.params.action);
+    response.json({ ok: true, operation: scannerService.controlOperation(id, action) });
+  }
+);
+
+router.post(
   '/admin/rescan',
   requireCapability('canManageLibrary', 'Admin access is required.'),
   adminMutationRateLimiter,
   requireNoScanInProgress,
-  async (_request, response) => {
+  async (request, response) => {
+  const body = manualRescanBodySchema.parse(request.body === undefined ? {} : request.body);
+
   try {
-    if (scannerService.isLibraryRebuildRequired()) {
+    if (scannerService.isLibraryRebuildRequired() && !scannerService.hasEnabledAdditionalSources()) {
       response.status(409).json({
         message: LIBRARY_REBUILD_REQUIRED_MESSAGE
       });
       return;
     }
 
-    const lastScan = await scannerService.scanAll('manual');
+    const lastScan = await scannerService.scanAll('manual', {
+      repairUnchangedDerivatives: body.repairDerivatives ?? true,
+      rejectIfBusy: true
+    });
     await watcherService.start();
     response.json({
       ok: true,
@@ -1314,7 +1485,7 @@ router.post(
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unable to run a manual scan.';
-    const status = /rebuild required/i.test(message) ? 409 : 500;
+    const status = error instanceof Error && error.name === 'ScanBusyError' ? 429 : /rebuild required/i.test(message) ? 409 : 500;
     response.status(status).json({ message });
   }
 });
@@ -1344,7 +1515,7 @@ router.post(
   adminMutationRateLimiter,
   requireNoScanInProgress,
   async (_request, response) => {
-  if (scannerService.isLibraryRebuildRequired()) {
+  if (scannerService.isLibraryRebuildRequired() && !scannerService.hasEnabledAdditionalSources()) {
     response.status(409).json({
       message: LIBRARY_REBUILD_REQUIRED_MESSAGE
     });
@@ -1431,6 +1602,35 @@ router.post('/admin/settings/carousels-migration-decision', requireCapability('c
     response.status(500).json({ message });
   }
 });
+
+const previewMaintenanceCapability = requireCapability('canManageLibrary', 'Admin access is required.');
+const previewMaintenanceParams = z.object({ id: z.string().uuid() });
+const previewMaintenanceScope = z.object({ sourceId: z.number().int().positive().optional() });
+
+for (const [operation, targetMode] of [['reclamation', 'streaming'], ['generation', 'previews']] as const) {
+  const route = '/admin/video-previews/' + operation;
+  router.get(route, previewMaintenanceCapability, async (_request, response) => {
+    response.json(await videoPreviewReclamation.list(targetMode));
+  });
+  router.get(route + '/:id', previewMaintenanceCapability, (request, response) => {
+    const job = videoPreviewReclamation.get(previewMaintenanceParams.parse(request.params).id, targetMode);
+    if (!job) { response.status(404).json({ message: 'Preview operation was not found.' }); return; }
+    response.json(videoPreviewReclamation.summarize(job));
+  });
+  router.post(route, previewMaintenanceCapability, adminMutationRateLimiter, (request, response) => {
+    const { sourceId } = previewMaintenanceScope.parse(request.body);
+    const job = videoPreviewReclamation.assess(sourceId, targetMode);
+    if (!job) { response.status(409).json({ message: 'Preview assessment is unavailable for the selected source or current playback mode.' }); return; }
+    response.status(202).json(job);
+  });
+  for (const action of ['confirm', 'cancel', 'retry'] as const) {
+    router.post(route + '/:id/' + action, previewMaintenanceCapability, adminMutationRateLimiter, (request, response) => {
+      const job = videoPreviewReclamation[action](previewMaintenanceParams.parse(request.params).id, targetMode);
+      if (!job) { response.status(409).json({ message: 'This preview operation is unavailable in its current state.' }); return; }
+      response.status(202).json(videoPreviewReclamation.summarize(job));
+    });
+  }
+}
 
 router.get('/admin/stats', requireCapability('canAccessSettings', 'Admin access is required.'), (_request, response) => {
   response.json(galleryService.getStats());

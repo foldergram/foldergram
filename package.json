@@ -1,7 +1,7 @@
 {
   "name": "foldergram",
   "private": true,
-  "version": "1.2.2",
+  "version": "1.4.1",
   "license": "AGPL-3.0-only",
   "packageManager": "pnpm@10.28.0",
   "workspaces": [
@@ -23,7 +23,8 @@
     "rescan": "node scripts/run-workspace-script.mjs server rescan",
     "test": "node scripts/run-workspace-script.mjs server test && node scripts/run-workspace-script.mjs client test",
     "test:server": "node scripts/run-workspace-script.mjs server test",
-    "test:client": "node scripts/run-workspace-script.mjs client test"
+    "test:client": "node scripts/run-workspace-script.mjs client test",
+    "test:browser": "node scripts/run-workspace-script.mjs client test:browser"
   },
   "devDependencies": {
     "concurrently": "^9.1.2",

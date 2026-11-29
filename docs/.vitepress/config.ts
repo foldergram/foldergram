@@ -9,7 +9,9 @@ const appPackage = JSON.parse(
 const guideItems = [
   { text: 'Quick Start', link: '/quick-start' },
   { text: 'Installation', link: '/installation' },
-  { text: 'Configuration', link: '/configuration' }
+  { text: 'Configuration', link: '/configuration' },
+  { text: 'Local Galleries', link: '/local-galleries' },
+  { text: 'Immich Integration', link: '/immich' }
 ];
 
 const productItems = [
@@ -52,10 +54,13 @@ export default defineConfig({
       { text: 'How It Works', link: '/how-it-works' },
       { text: 'API', link: '/api' },
       { text: 'Security', link: '/security' },
-      { text: 'Demo', link: 'https://foldergram.intentdeep.com/' }
+      { text: 'Website', link: 'https://foldergram.app/' },
+      { text: 'Demo', link: 'https://demo.foldergram.app/' }
     ],
     socialLinks: [
-      { icon: 'github', link: 'https://github.com/foldergram/foldergram' }
+      { icon: 'github', link: 'https://github.com/foldergram/foldergram' },
+      { icon: 'discord', link: 'https://discord.gg/XPMu6b2NjB', ariaLabel: 'Join Discord' },
+      { icon: 'patreon', link: 'https://www.patreon.com/sajjadalis', ariaLabel: 'Support on Patreon' }
     ],
     sidebar: [
       {
@@ -76,7 +81,8 @@ export default defineConfig({
       label: 'On this page'
     },
     footer: {
-      message: 'Released under the AGPL-3.0 License.',
+      message: 'Released under the AGPL-3.0 License.<br>'
+        + 'Hosting sponsored by <a href="https://www.simafri.com/en/managed-vps/" rel="sponsored">Simafri</a> (managed VPS)',
       copyright: 'Copyright © 2026 Sajjad Ali'
     }
   }

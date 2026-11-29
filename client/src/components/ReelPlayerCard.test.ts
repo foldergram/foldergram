@@ -1,6 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
+import type { MediaStorage } from 'vidstack';
 
 import { useAppStore } from '../stores/app';
 import type { FeedItem, FolderSummary } from '../types/api';
@@ -11,11 +12,19 @@ vi.mock('vidstack/bundle', () => ({}));
 let nextPlayFailures = 0;
 
 class FakeMediaPlayerElement extends HTMLElement {
+  storage: MediaStorage | null = null;
   muted = true;
   paused = true;
   playCallCount = 0;
   pauseCallCount = 0;
   src: unknown = null;
+
+  async restoreProviderSettings() {
+    this.dispatchEvent(new Event('can-play'));
+    await flushPromises();
+    this.muted = (await this.storage?.getMuted()) ?? false;
+    this.dispatchEvent(new CustomEvent('volume-change', { detail: { muted: this.muted, volume: 1 } }));
+  }
 
   async play() {
     this.playCallCount += 1;
@@ -207,6 +216,12 @@ describe('ReelPlayerCard', () => {
     expect(player.paused).toBe(true);
     expect(wrapper.find('.reel-player-card__pause-indicator').exists()).toBe(true);
 
+    // Browsers can report can-play again while buffered media loops/settles.
+    player.dispatchEvent(new Event('can-play'));
+    player.dispatchEvent(new Event('play'));
+    await flushPromises();
+    expect(player.paused).toBe(true);
+
     await wrapper.get('.reel-player-card__surface').trigger('click');
     await flushPromises();
 
@@ -259,6 +274,7 @@ describe('ReelPlayerCard', () => {
     await flushPromises();
 
     const firstPlayer = getPlayerElement(wrapper);
+    await firstPlayer.restoreProviderSettings();
     expect(appStore.videoMuted).toBe(false);
     expect(firstPlayer.muted).toBe(false);
     expect(wrapper.get('.reel-player-card__sound-button').attributes('aria-label')).toBe('Mute sound');
@@ -279,12 +295,46 @@ describe('ReelPlayerCard', () => {
     await flushPromises();
 
     const secondPlayer = getPlayerElement(nextWrapper);
+    await secondPlayer.restoreProviderSettings();
     expect(appStore.videoMuted).toBe(false);
     expect(secondPlayer.muted).toBe(false);
     expect(nextWrapper.get('.reel-player-card__sound-button').attributes('aria-label')).toBe('Mute sound');
+    nextWrapper.unmount();
   });
 
-  it('falls back to the original video when preview autoplay keeps failing', async () => {
+  it('keeps preloaded reels muted on activation and after a reload', async () => {
+    useAppStore().setVideoMuted(false);
+    const first = mount(ReelPlayerCard, {
+      props: { item: createFeedItem(31), folder: createFolder(), active: true },
+      global: { stubs: globalStubs }
+    });
+    const next = mount(ReelPlayerCard, {
+      props: { item: createFeedItem(32), folder: createFolder(), active: false },
+      global: { stubs: globalStubs }
+    });
+    await flushPromises();
+    await first.get('.reel-player-card__sound-button').trigger('click');
+    await next.setProps({ active: true });
+    await getPlayerElement(next).restoreProviderSettings();
+
+    expect(getPlayerElement(next).muted).toBe(true);
+    expect(window.localStorage.getItem('foldergram-video-muted')).toBe('true');
+    first.unmount();
+    next.unmount();
+
+    setActivePinia(createPinia());
+    useAppStore().initializeVideoMuted();
+    const reloaded = mount(ReelPlayerCard, {
+      props: { item: createFeedItem(33), folder: createFolder(), active: true },
+      global: { stubs: globalStubs }
+    });
+    await flushPromises();
+    await getPlayerElement(reloaded).restoreProviderSettings();
+    expect(getPlayerElement(reloaded).muted).toBe(true);
+    reloaded.unmount();
+  });
+
+  it('keeps waiting for a slow preview after bounded autoplay retries', async () => {
     vi.useFakeTimers();
     nextPlayFailures = 4;
 
@@ -305,9 +355,11 @@ describe('ReelPlayerCard', () => {
     await flushPromises();
 
     const player = getPlayerElement(wrapper);
-    expect((player.src as { src?: string } | null)?.src).toBe('/api/originals/7');
+    expect((player.src as { src?: string } | null)?.src).toBe('/previews/7.mp4');
+    expect(wrapper.find('.reel-skeleton').exists()).toBe(true);
     expect(player.playCallCount).toBeGreaterThan(1);
 
+    wrapper.unmount();
     vi.useRealTimers();
   });
 
@@ -351,5 +403,62 @@ describe('ReelPlayerCard', () => {
 
     expect(player.pauseCallCount).toBe(0);
     expect(wrapper.find('.reel-player-card__pause-indicator').exists()).toBe(false);
+  });
+
+  it('keeps readiness on activation but resets it for changed media and remounted players', async () => {
+    const item = createFeedItem(7);
+    const wrapper = mount(ReelPlayerCard, {
+      props: { item, folder: createFolder(), active: true },
+      global: { stubs: globalStubs }
+    });
+    await flushPromises();
+    expect(wrapper.find('.reel-skeleton').exists()).toBe(true);
+    getPlayerElement(wrapper).dispatchEvent(new Event('can-play'));
+    await flushPromises();
+    expect(wrapper.find('.reel-skeleton').exists()).toBe(false);
+    await wrapper.setProps({ active: false });
+    await wrapper.setProps({ active: true });
+    expect(wrapper.find('.reel-skeleton').exists()).toBe(false);
+
+    await wrapper.setProps({ item: { ...item, caption: 'Updated caption' } });
+    expect(wrapper.find('.reel-skeleton').exists()).toBe(false);
+
+    // The same post ID may receive a new preview or streaming endpoint.
+    await wrapper.setProps({ item: { ...item, previewUrl: '/previews/replaced.mp4' } });
+    expect(wrapper.find('.reel-skeleton').exists()).toBe(true);
+    getPlayerElement(wrapper).dispatchEvent(new Event('can-play'));
+    await flushPromises();
+    await wrapper.setProps({ item: { ...item, videoPlaybackUrl: '/api/videos/7/playback' } });
+    expect(wrapper.find('.reel-skeleton').exists()).toBe(true);
+    wrapper.unmount();
+
+    const remounted = mount(ReelPlayerCard, {
+      props: { item, folder: createFolder(), active: true },
+      global: { stubs: globalStubs }
+    });
+    await flushPromises();
+    expect(remounted.find('.reel-skeleton').exists()).toBe(true);
+    remounted.unmount();
+  });
+
+  it('keeps loading during original fallback and exposes terminal errors with retry', async () => {
+    const wrapper = mount(ReelPlayerCard, {
+      props: { item: createFeedItem(7), folder: createFolder(), active: true },
+      global: { stubs: globalStubs }
+    });
+    await flushPromises();
+    const player = getPlayerElement(wrapper);
+    player.dispatchEvent(new Event('error'));
+    await flushPromises();
+    expect((player.src as { src: string }).src).toBe('/api/originals/7');
+    expect(wrapper.find('.reel-skeleton').exists()).toBe(true);
+    player.dispatchEvent(new Event('error'));
+    await flushPromises();
+    expect(wrapper.find('.reel-skeleton').exists()).toBe(false);
+    expect(wrapper.get('[role="alert"]').text()).toContain('could not be played');
+    await wrapper.get('.local-video-feedback__error button').trigger('click');
+    expect(wrapper.find('.reel-skeleton').exists()).toBe(true);
+    expect((player.src as { src: string }).src).toBe('/previews/7.mp4');
+    wrapper.unmount();
   });
 });

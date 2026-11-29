@@ -196,6 +196,7 @@ describe.sequential('DERIVATIVE_MODE lazy behavior', () => {
 
       const response = {
         headersSent: false,
+        once() { return this; },
         json(payload: unknown) {
           responseState.body = payload;
           responseState.jsonCalls += 1;
@@ -372,6 +373,7 @@ describe.sequential('DERIVATIVE_MODE lazy behavior', () => {
     maintenanceRepository.resetLibraryIndex();
     const folder = folderRepository.upsert({ slug: 'thumbs', name: 'Thumbs', folderPath: 'thumbs' });
     const image = createIndexedMedia(folder, 'photo.jpg', 2000, 'preview');
+    await createSourceFile(image.relative_path);
     const requestPath = `/${encodeRelativePath(image.thumbnail_path)}`;
     const firstResponse = await dispatchRoute(lazyThumbnailsRouter, requestPath);
     expect(firstResponse.statusCode).toBe(200);
@@ -515,6 +517,7 @@ describe.sequential('DERIVATIVE_MODE lazy behavior', () => {
     maintenanceRepository.resetLibraryIndex();
     const folder = folderRepository.upsert({ slug: 'secured', name: 'Secured', folderPath: 'secured' });
     const image = createIndexedMedia(folder, 'photo.jpg', 2500, 'preview');
+    await createSourceFile(image.relative_path);
 
     const response = await dispatchRoute(lazyThumbnailsRouter, `/${encodeRelativePath(image.thumbnail_path)}`);
 
@@ -523,12 +526,45 @@ describe.sequential('DERIVATIVE_MODE lazy behavior', () => {
     expect(response.headers.get('vary')).toBe('Cookie');
   });
 
+  it('retries an empty video preview and reuses the repaired file', async () => {
+    await reset('lazy');
+    const folder = folderRepository.upsert({ slug: 'empty-video', name: 'Videos', folderPath: 'empty-video' });
+    const video = createIndexedMedia(folder, 'clip.mp4', 4000, 'preview', 5000);
+    await createSourceFile(video.relative_path);
+    const output = path.join(appConfig.previewsDir, video.preview_path);
+    await fs.mkdir(path.dirname(output), { recursive: true });
+    await fs.writeFile(output, '');
+    const requestPath = `/${encodeRelativePath(video.preview_path)}`;
+    const first = await dispatchRoute(lazyPreviewsRouter, requestPath);
+    expect(first.statusCode).toBe(200);
+    expect(first.body).toContain('video-preview:');
+    const second = await dispatchRoute(lazyPreviewsRouter, requestPath);
+    expect(second.body).toBe(first.body);
+    expect(generatePreviewDerivativeMock).toHaveBeenCalledOnce();
+  });
+
+  it('returns an error rather than serving an empty video preview when regeneration fails', async () => {
+    await reset('lazy');
+    const folder = folderRepository.upsert({ slug: 'failed-video', name: 'Videos', folderPath: 'failed-video' });
+    const video = createIndexedMedia(folder, 'clip.mp4', 4000, 'preview', 5000);
+    await createSourceFile(video.relative_path);
+    const output = path.join(appConfig.previewsDir, video.preview_path);
+    await fs.mkdir(path.dirname(output), { recursive: true });
+    await fs.writeFile(output, '');
+    generatePreviewDerivativeMock.mockRejectedValueOnce(new Error('No audio track has an available FFmpeg decoder'));
+    const response = await dispatchRoute(lazyPreviewsRouter, `/${encodeRelativePath(video.preview_path)}`);
+    expect(response.statusCode).toBe(500);
+    expect(response.body).toEqual({ message: 'Failed to generate derivative.' });
+    expect(generatePreviewDerivativeMock).toHaveBeenCalledOnce();
+  });
+
   it('generates a missing image preview on first request', async () => {
     await reset('lazy');
 
     maintenanceRepository.resetLibraryIndex();
     const folder = folderRepository.upsert({ slug: 'previews', name: 'Previews', folderPath: 'previews' });
     const image = createIndexedMedia(folder, 'photo.jpg', 3000, 'preview');
+    await createSourceFile(image.relative_path);
     const response = await dispatchRoute(lazyPreviewsRouter, `/${encodeRelativePath(image.preview_path)}`);
     expect(response.statusCode).toBe(200);
     expect(response.body).toBe('image-preview:photo.webp');
@@ -564,6 +600,7 @@ describe.sequential('DERIVATIVE_MODE lazy behavior', () => {
     const image = createIndexedMedia(folder, 'clip.avif', 3_400, 'preview', null, {
       isAnimated: true
     });
+    await createSourceFile(image.relative_path);
 
     const response = await dispatchRoute(lazyPreviewsRouter, `/${encodeRelativePath(image.preview_path)}`);
 
@@ -577,12 +614,59 @@ describe.sequential('DERIVATIVE_MODE lazy behavior', () => {
     );
   });
 
+  it('serves the original for an eligible normal video preview URL without generating a derivative', async () => {
+    await reset('lazy');
+
+    maintenanceRepository.resetLibraryIndex();
+    const folder = folderRepository.upsert({ slug: 'originals', name: 'Originals', folderPath: 'originals' });
+    const video = createIndexedMedia(folder, 'clip.mp4', 4100, 'original', 5000);
+    await createSourceFile(video.relative_path);
+
+    const response = await dispatchRoute(lazyPreviewsRouter, `/${encodeRelativePath(video.preview_path)}`);
+
+    expect(response.statusCode).toBe(200);
+    expect(response.body).toBe(`source:${video.relative_path}`);
+    expect(response.headers.get('cache-control')).toBe('public, no-cache');
+    expect(generatePreviewDerivativeMock).not.toHaveBeenCalled();
+  });
+
+  it('serves the original for existing eligible preview URLs in eager mode', async () => {
+    await reset('eager');
+
+    maintenanceRepository.resetLibraryIndex();
+    const { cachedPreviewsRouter } = await import('../src/routes/lazy-derivatives.js');
+    const folder = folderRepository.upsert({ slug: 'eager-originals', name: 'Eager Originals', folderPath: 'eager-originals' });
+    const video = createIndexedMedia(folder, 'clip.mp4', 4200, 'original', 5000);
+    await createSourceFile(video.relative_path);
+
+    const response = await dispatchRoute(cachedPreviewsRouter, `/${encodeRelativePath(video.preview_path)}`);
+
+    expect(response.statusCode).toBe(200);
+    expect(response.body).toBe(`source:${video.relative_path}`);
+    expect(response.headers.get('cache-control')).toBe('public, no-cache');
+    expect(generatePreviewDerivativeMock).not.toHaveBeenCalled();
+  });
+
+  it('does not recreate an intentionally skipped preview when the original is unavailable', async () => {
+    await reset('lazy');
+
+    maintenanceRepository.resetLibraryIndex();
+    const folder = folderRepository.upsert({ slug: 'missing-original', name: 'Missing Original', folderPath: 'missing-original' });
+    const video = createIndexedMedia(folder, 'clip.mp4', 4300, 'original', 5000);
+
+    const response = await dispatchRoute(lazyPreviewsRouter, `/${encodeRelativePath(video.preview_path)}`);
+
+    expect(response.statusCode).toBe(404);
+    expect(generatePreviewDerivativeMock).not.toHaveBeenCalled();
+  });
+
   it('deduplicates concurrent requests for the same missing video preview', async () => {
     await reset('lazy');
 
     maintenanceRepository.resetLibraryIndex();
     const folder = folderRepository.upsert({ slug: 'videos', name: 'Videos', folderPath: 'videos' });
-    const video = createIndexedMedia(folder, 'clip.mp4', 4000, 'original', 5000);
+    const video = createIndexedMedia(folder, 'clip.webm', 4000, 'preview', 5000);
+    await createSourceFile(video.relative_path);
     let releaseGeneration: (() => void) | null = null;
     const generationStarted = new Promise<void>((resolve) => {
       generatePreviewDerivativeMock.mockImplementationOnce(async (_src: string, relativePath: string, _force = false, overrides?: { previewPath?: string }) => {
@@ -617,7 +701,9 @@ describe.sequential('DERIVATIVE_MODE lazy behavior', () => {
     maintenanceRepository.resetLibraryIndex();
     const folder = folderRepository.upsert({ slug: 'queue', name: 'Queue', folderPath: 'queue' });
     const firstImage = createIndexedMedia(folder, 'photo-1.jpg', 5000, 'preview');
+    await createSourceFile(firstImage.relative_path);
     const secondImage = createIndexedMedia(folder, 'photo-2.jpg', 6000, 'preview');
+    await createSourceFile(secondImage.relative_path);
 
     let activeGenerations = 0;
     let maxActiveGenerations = 0;

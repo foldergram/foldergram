@@ -1,10 +1,18 @@
 import { flushPromises, mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { MediaStorage } from 'vidstack';
 
+import { useAppStore } from '../stores/app';
+import { useSourcesStore } from '../stores/sources';
 import { useAuthStore } from '../stores/auth';
 import type { FeedItem } from '../types/api';
 import FeedCard from './FeedCard.vue';
+import FeedList from './FeedList.vue';
+import CarouselMediaStage from './CarouselMediaStage.vue';
+import ReelPlayerCard from './ReelPlayerCard.vue';
+
+const navigationMocks = vi.hoisted(() => ({ push: vi.fn() }));
 
 vi.mock('vidstack/bundle', () => ({}));
 vi.mock('vue-router', async () => {
@@ -15,17 +23,28 @@ vi.mock('vue-router', async () => {
     useRoute: () => ({
       fullPath: '/',
       query: {}
-    })
+    }),
+    useRouter: () => ({ push: navigationMocks.push })
   };
 });
 
 class FakeMediaPlayerElement extends HTMLElement {
+  storage: MediaStorage | null = null;
   muted = true;
+  volume = 1;
   paused = true;
   playCallCount = 0;
   pauseCallCount = 0;
   currentTime = 0;
   duration = 0;
+
+  async restoreProviderSettings() {
+    // Vidstack restores settings after notifying can-play listeners.
+    this.dispatchEvent(new Event('can-play'));
+    await flushPromises();
+    this.muted = (await this.storage?.getMuted()) ?? false;
+    this.dispatchEvent(new CustomEvent('volume-change', { detail: { muted: this.muted, volume: 1 } }));
+  }
 
   async play() {
     this.playCallCount += 1;
@@ -134,11 +153,12 @@ const globalStubs = {
     template: '<img data-test="resilient-image" />'
   },
   RouterLink: {
-    props: ['custom', 'to'],
+    props: { custom: Boolean, to: [String, Object] },
+    setup: () => ({ navigate: () => {} }),
     template: `
       <template v-if="custom">
         <span class="router-link-stub" :data-to="typeof to === 'string' ? to : JSON.stringify(to)">
-          <slot href="#" :navigate="() => {}" />
+          <slot href="#" :navigate="navigate" />
         </span>
       </template>
       <a v-else v-bind="$attrs" :data-to="typeof to === 'string' ? to : JSON.stringify(to)"><slot /></a>
@@ -159,7 +179,195 @@ describe('FeedCard', () => {
     );
   });
 
-  it('updates the home video aspect ratio from the loaded video element when metadata disagrees with indexed dimensions', async () => {
+  it('uses Immich previews with thumbnail fallback only for opted-in Home still photos', async () => {
+    const local = createImageItem(808);
+    const remote: FeedItem = { ...local, sourceKind: 'immich' };
+    const wrapper = mount(FeedCard, {
+      props: { item: remote, avatarUrl: null, context: 'home' },
+      global: { stubs: globalStubs }
+    });
+    const image = () => wrapper.get('[data-test="resilient-image"]');
+    expect(image().attributes('src')).toBe(remote.thumbnailUrl);
+    expect(image().attributes('fallback-src')).toBeUndefined();
+    const high: FeedItem = { ...remote, homeFeedImageQuality: 'high' };
+    await wrapper.setProps({ item: high });
+    expect(image().attributes('src')).toBe(remote.previewUrl);
+    expect(image().attributes('fallback-src')).toBe(remote.thumbnailUrl);
+    expect(image().attributes('loading')).toBe('lazy');
+    await wrapper.setProps({ item: { ...high, previewUrl: '' } });
+    expect(image().attributes('src')).toBe(remote.thumbnailUrl);
+    await wrapper.setProps({ item: high, context: 'default' });
+    expect(image().attributes('src')).toBe(remote.thumbnailUrl);
+    await wrapper.setProps({ context: 'home', item: { ...high, homeFeedImageQuality: 'standard' } });
+    expect(image().attributes('src')).toBe(remote.thumbnailUrl);
+    await wrapper.setProps({ item: { ...local, homeFeedImageQuality: 'high' } });
+    expect(image().attributes('src')).toBe(local.thumbnailUrl);
+    await wrapper.setProps({ item: { ...high, isAnimated: true } });
+    expect(image().attributes('src')).toBe(remote.previewUrl);
+    expect(image().attributes('fallback-src')).toBeUndefined();
+    wrapper.unmount();
+  });
+
+  it('hides the menu original action when Immich original downloads are disabled', async () => {
+    const wrapper = mount(FeedCard, {
+      props: { item: { ...createImageItem(807), sourceId: 1, originalDownloadsAllowed: false }, avatarUrl: null },
+      global: { stubs: globalStubs }
+    });
+    await wrapper.get('button[aria-label="More options"]').trigger('click');
+    expect(wrapper.text()).not.toContain('Open original file');
+    await wrapper.setProps({ item: { ...createImageItem(807), sourceId: 1, originalDownloadsAllowed: true } });
+    expect(wrapper.text()).toContain('Open original file');
+    wrapper.unmount();
+  });
+
+  it('keeps local feed cards visible during an Immich outage and restores remote cards on reconnection', async () => {
+    const sources = useSourcesStore();
+    sources.items = [{ id: 1, name: 'Immich', enabled: 1, status: 'ready', generation: 1, updated_at: '', available: false, syncing: false }];
+    const wrapper = mount(FeedList, {
+      props: { items: [createImageItem(1), { ...createImageItem(2), sourceId: 1 }] },
+      global: { stubs: { FeedCard: { props: ['item'], template: '<div data-test="card">{{ item.id }}</div>' } } }
+    });
+    expect(wrapper.findAll('[data-test="card"]').map(card => card.text())).toEqual(['1']);
+    sources.items[0]!.available = true;
+    await flushPromises();
+    expect(wrapper.findAll('[data-test="card"]').map(card => card.text())).toEqual(['1', '2']);
+    wrapper.unmount();
+  });
+
+  it('keeps the saved mute preference through provider initialization and a page reload', async () => {
+    window.localStorage.setItem('foldergram-video-muted', 'true');
+    useAppStore().initializeVideoMuted();
+
+    for (const id of [901, 902]) {
+      const wrapper = mount(FeedCard, {
+        props: { item: createVideoItem(id), avatarUrl: null, context: 'home', isActiveVideo: true },
+        global: { stubs: globalStubs }
+      });
+      await flushPromises();
+      const player = wrapper.get('media-player').element as FakeMediaPlayerElement;
+      await player.restoreProviderSettings();
+
+      expect(player.muted).toBe(true);
+      expect(useAppStore().videoMuted).toBe(true);
+      expect(window.localStorage.getItem('foldergram-video-muted')).toBe('true');
+      wrapper.unmount();
+
+      setActivePinia(createPinia());
+      useAppStore().initializeVideoMuted();
+    }
+  });
+
+  it('applies sound requests to already mounted videos when they finish loading', async () => {
+    const appStore = useAppStore();
+    appStore.setVideoMuted(false);
+    const mountVideo = (id: number, active: boolean) => mount(FeedCard, {
+      props: { item: createVideoItem(id), avatarUrl: null, context: 'home', isActiveVideo: active },
+      global: { stubs: globalStubs }
+    });
+    const first = mountVideo(903, true);
+    const next = mountVideo(904, false);
+    await flushPromises();
+
+    first.get('media-mute-button').element.dispatchEvent(new Event('media-mute-request', { bubbles: true }));
+    await flushPromises();
+    expect(appStore.videoMuted).toBe(true);
+    expect(window.localStorage.getItem('foldergram-video-muted')).toBe('true');
+
+    const nextPlayer = next.get('media-player').element as FakeMediaPlayerElement;
+    await next.setProps({ isActiveVideo: true });
+    await nextPlayer.restoreProviderSettings();
+    expect(nextPlayer.muted).toBe(true);
+
+    nextPlayer.volume = 0;
+    next.get('media-mute-button').element.dispatchEvent(new Event('media-unmute-request', { bubbles: true }));
+    await flushPromises();
+    await nextPlayer.restoreProviderSettings();
+    expect(nextPlayer.muted).toBe(false);
+    expect(nextPlayer.volume).toBeGreaterThan(0);
+    expect(appStore.videoMuted).toBe(false);
+    expect(window.localStorage.getItem('foldergram-video-muted')).toBe('false');
+    first.unmount();
+    next.unmount();
+  });
+
+  it('does not save delayed provider volume events as the user preference', async () => {
+    const appStore = useAppStore();
+    appStore.setVideoMuted(true);
+    const wrapper = mount(FeedCard, {
+      props: { item: createVideoItem(905), avatarUrl: null, context: 'home', isActiveVideo: true },
+      global: { stubs: globalStubs }
+    });
+    await flushPromises();
+    const player = wrapper.get('media-player').element as FakeMediaPlayerElement;
+    await player.restoreProviderSettings();
+    await new Promise(requestAnimationFrame);
+    player.muted = false;
+    player.dispatchEvent(new CustomEvent('volume-change', { detail: { muted: false, volume: 1 } }));
+    await flushPromises();
+
+    expect(appStore.videoMuted).toBe(true);
+    expect(window.localStorage.getItem('foldergram-video-muted')).toBe('true');
+    wrapper.unmount();
+  });
+
+  it('keeps sound enabled when the browser blocks audible autoplay', async () => {
+    const appStore = useAppStore();
+    appStore.setVideoMuted(false);
+    const wrapper = mount(FeedCard, {
+      props: { item: createVideoItem(906), avatarUrl: null, context: 'home', isActiveVideo: false },
+      global: { stubs: globalStubs }
+    });
+    await flushPromises();
+    const player = wrapper.get('media-player').element as FakeMediaPlayerElement;
+    const play = vi.spyOn(player, 'play').mockRejectedValue(new Error('Autoplay blocked'));
+    await wrapper.setProps({ isActiveVideo: true });
+    await flushPromises();
+
+    expect(player.muted).toBe(false);
+    expect(appStore.videoMuted).toBe(false);
+    expect(window.localStorage.getItem('foldergram-video-muted')).toBe('false');
+    expect(play).toHaveBeenCalledTimes(1);
+    expect(wrapper.find('.feed-card__pause-indicator').exists()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it('shares a single sound preference between feed, reel, and carousel players', async () => {
+    const appStore = useAppStore();
+    appStore.setVideoMuted(false);
+    const item = createVideoItem(907);
+    const wrapper = mount({
+      components: { FeedCard, ReelPlayerCard, CarouselMediaStage },
+      setup: () => ({
+        item,
+        mediaItems: [{ ...item, imageId: item.id, position: 1, originalUrl: `/api/originals/${item.id}` }]
+      }),
+      template: `
+        <FeedCard :item="item" :avatar-url="null" context="home" :is-active-video="true" />
+        <ReelPlayerCard :item="item" :folder="null" :active="false" />
+        <CarouselMediaStage :items="mediaItems" />
+      `
+    }, {
+      global: { stubs: globalStubs }
+    });
+    await flushPromises();
+    const feed = wrapper.getComponent(FeedCard);
+    const reel = wrapper.getComponent(ReelPlayerCard);
+    const carousel = wrapper.getComponent(CarouselMediaStage);
+    const players = [feed, reel, carousel].map(wrapper => wrapper.get('media-player').element as FakeMediaPlayerElement);
+
+    await feed.get('media-player').trigger('media-mute-request');
+    expect(players.map(player => player.muted)).toEqual([true, true, true]);
+
+    await reel.get('.reel-player-card__sound-button').trigger('click');
+    expect(players.map(player => player.muted)).toEqual([false, false, false]);
+
+    await carousel.get('media-player').trigger('media-mute-request');
+    expect(players.map(player => player.muted)).toEqual([true, true, true]);
+    expect(window.localStorage.getItem('foldergram-video-muted')).toBe('true');
+    wrapper.unmount();
+  });
+
+  it('keeps the Home Reel preview at 4:5 when loaded video dimensions differ from indexed dimensions', async () => {
     const wrapper = mount(FeedCard, {
       props: {
         item: createVideoItem(804),
@@ -177,7 +385,7 @@ describe('FeedCard', () => {
     const player = wrapper.get('media-player').element as unknown as FakeMediaPlayerElement;
     const container = player.parentElement as HTMLElement;
 
-    expect(container.style.aspectRatio).toBe('1920 / 1080');
+    expect(container.style.aspectRatio).toBe('4 / 5');
 
     const video = document.createElement('video');
     Object.defineProperty(video, 'videoWidth', {
@@ -193,10 +401,11 @@ describe('FeedCard', () => {
 
     await flushPromises();
 
-    expect(container.style.aspectRatio).toBe('1080 / 1920');
+    expect(container.style.aspectRatio).toBe('4 / 5');
   });
 
-  it('toggles playback from home-feed video clicks and shows the paused indicator', async () => {
+  it('opens the immersive Reel viewer when clicking a Home-feed video', async () => {
+    navigationMocks.push.mockReset();
     const wrapper = mount(FeedCard, {
       props: {
         item: createVideoItem(805),
@@ -219,16 +428,113 @@ describe('FeedCard', () => {
     await wrapper.get('.feed-card__video-shell').trigger('click');
     await flushPromises();
 
-    expect(player.pauseCallCount).toBe(1);
-    expect(player.paused).toBe(true);
-    expect(wrapper.find('.feed-card__pause-indicator').exists()).toBe(true);
+    expect(navigationMocks.push).toHaveBeenCalledWith({
+      name: 'reels',
+      params: { id: '805' },
+      query: { from: 'home' },
+      state: { reelSessionKey: expect.stringMatching(/^home:[0-9a-f]{32}$/) }
+    });
+  });
 
-    await wrapper.get('.feed-card__video-shell').trigger('click');
+  it('clears Moments modal background when opening a Reel but preserves image modal navigation', async () => {
+    const appStore = useAppStore();
+    appStore.setImageModalBackground('/moments');
+    const video = mount(FeedCard, {
+      props: { item: createVideoItem(806), avatarUrl: null, context: 'default' },
+      global: { stubs: globalStubs }
+    });
+    await video.get('a.relative.block').trigger('click');
+    expect(appStore.imageModalBackgroundPath).toBeNull();
+    video.unmount();
+
+    const image = mount(FeedCard, {
+      props: { item: createImageItem(807), avatarUrl: null, context: 'default' },
+      global: { stubs: globalStubs }
+    });
+    await image.get('a.relative.block').trigger('click');
+    expect(appStore.imageModalBackgroundPath).toBe('/');
+    image.unmount();
+  });
+
+  it('labels Home Reel surfaces according to their navigation action', async () => {
+    const wrapper = mount(FeedCard, {
+      props: { item: createVideoItem(808), avatarUrl: null, context: 'home', isActiveVideo: true },
+      global: { stubs: globalStubs }
+    });
+    expect(wrapper.get('.feed-card__video-shell').attributes('aria-label')).toBe('Open reel');
+    wrapper.unmount();
+  });
+
+  it.each([-1000, 1000])('pauses an audible video scrolled out of view at %ipx after leaving fullscreen', async (offscreenTop) => {
+    const observers: FeedVideoObserver[] = [];
+    class FeedVideoObserver {
+      target: Element | null = null;
+      constructor(private callback: IntersectionObserverCallback) {
+        observers.push(this);
+      }
+      observe(target: Element) { this.target = target; }
+      disconnect() { this.target = null; }
+      unobserve() { this.target = null; }
+      report(ratio: number, top = 0) {
+        if (!this.target) throw new Error('Video visibility observer is disconnected');
+        this.callback([{
+          target: this.target,
+          isIntersecting: ratio > 0,
+          intersectionRatio: ratio,
+          boundingClientRect: { top, height: 400 }
+        } as IntersectionObserverEntry], this as unknown as IntersectionObserver);
+      }
+    }
+    vi.stubGlobal('IntersectionObserver', FeedVideoObserver);
+    const appStore = useAppStore();
+    appStore.setVideoMuted(false);
+    const wrapper = mount(FeedList, {
+      props: { items: [createVideoItem(8052), createVideoItem(8053)], context: 'home' },
+      global: { stubs: globalStubs }
+    });
     await flushPromises();
 
-    expect(player.playCallCount).toBeGreaterThanOrEqual(2);
+    const [player, nextPlayer] = wrapper.findAll('media-player').map(node => node.element as FakeMediaPlayerElement);
+    const nextObserver = observers.find(entry => entry.target === nextPlayer.parentElement)!;
+    let observer = observers.find(entry => entry.target === player.parentElement)!;
+    observer.report(0.9);
+    await flushPromises();
     expect(player.paused).toBe(false);
-    expect(wrapper.find('.feed-card__pause-indicator').exists()).toBe(false);
+
+    for (let cycle = 0; cycle < 2; cycle += 1) {
+      const changeFullscreen = async (fullscreen: boolean) => {
+        // Vidstack's DOMEvent extends Event, not CustomEvent, and its attribute can lag behind detail.
+        const event = new Event('fullscreen-change');
+        Object.defineProperty(event, 'detail', { value: fullscreen });
+        player.dispatchEvent(event);
+        player.toggleAttribute('data-fullscreen', fullscreen);
+        await flushPromises();
+      };
+      await changeFullscreen(true);
+      expect(observer.target).toBeNull();
+      expect(player.paused).toBe(false);
+
+      await changeFullscreen(false);
+      observer = observers.at(-1)!;
+      expect(observer.target).toBe(player.parentElement);
+      observer.report(0.9);
+      await flushPromises();
+
+      observer.report(0, offscreenTop);
+      nextObserver.report(0.9);
+      await flushPromises();
+      expect(player.paused).toBe(true);
+      expect(nextPlayer.paused).toBe(false);
+      expect(player.muted).toBe(false);
+      expect(appStore.videoMuted).toBe(false);
+
+      nextObserver.report(0, -offscreenTop);
+      observer.report(0.9);
+      await flushPromises();
+      expect(player.paused).toBe(false);
+      expect(nextPlayer.paused).toBe(true);
+    }
+    wrapper.unmount();
   });
 
   it('renders the bottom progress UI and keeps slider clicks from pausing the home video', async () => {
@@ -315,7 +621,7 @@ describe('FeedCard', () => {
     expect(wrapper.get('button[aria-label="Like post"]').attributes('title')).toBe('Like post');
     expect(wrapper.get('a[aria-label="Open post"]').attributes('title')).toBe('Open post');
     const postRouteLink = wrapper
-      .findAll('a[data-to]')
+      .findAll('[data-to]')
       .find((candidate) => candidate.attributes('data-to')?.includes('"name":"image"'));
 
     expect(postRouteLink?.attributes('data-to')).toContain('"name":"image"');
@@ -331,6 +637,17 @@ describe('FeedCard', () => {
 
     expect(originalLink.attributes('href')).toBe('/api/originals/807');
     expect(originalLink.attributes('title')).toBe('Open original file');
+
+    useAppStore().$patch({ stats: { scan: { isScanning: false }, preferences: { allowDownloads: false } } });
+    await flushPromises();
+    expect(wrapper.find('a[aria-label="Download original file"]').exists()).toBe(false);
+    expect(wrapper.get('a[aria-label="Open original file"]').attributes('href')).toBe('/api/originals/807');
+
+    useAppStore().$patch({ stats: { scan: { isScanning: false }, preferences: { allowDownloads: true } } });
+    await flushPromises();
+    expect(wrapper.get('a[aria-label="Download original file"]').attributes('href')).toBe('/api/originals/807?download=1');
+    await wrapper.setProps({ item: { ...wrapper.props('item'), originalDownloadsAllowed: false } });
+    expect(wrapper.find('a[aria-label="Download original file"]').exists()).toBe(false);
   });
 
   it('falls back to a readable filename when the caption is not customized', () => {

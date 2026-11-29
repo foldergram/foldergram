@@ -3,6 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
+import { spawnSync } from 'node:child_process';
+import { Worker } from 'node:worker_threads';
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -129,6 +131,79 @@ describe.sequential('dbmate startup migrations', () => {
     await fs.rm(tempRoot, { recursive: true, force: true });
   });
 
+  it('upgrades a database whose 000006 marker belongs to post shares', async () => {
+    const { runStartupMigrations } = await importMigrationModule();
+    const { databaseManager } = await importDatabaseModule();
+    const legacyMigrations = await createTestMigrationsDirectory(path.join(tempRoot, 'post-share-branch'), [
+      ['000006_add_post_shares.sql', `-- migrate:up
+CREATE TABLE IF NOT EXISTS post_share_links (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  post_id INTEGER NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  token_prefix TEXT NULL,
+  expires_at TEXT NULL,
+  revoked_at TEXT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  last_used_at TEXT NULL,
+  FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_post_share_links_post_id
+  ON post_share_links(post_id);
+
+CREATE INDEX IF NOT EXISTS idx_post_share_links_expires_at
+  ON post_share_links(expires_at);
+
+-- migrate:down
+SELECT 1;
+`]
+    ]);
+    await fs.rm(path.join(legacyMigrations, '000006_immich_sources.sql'));
+    await fs.rm(path.join(legacyMigrations, '000007_local_source_ownership.sql'));
+    await fs.rm(path.join(legacyMigrations, '000008_local_video_delivery.sql'));
+    await fs.rm(path.join(legacyMigrations, '000010_video_delivery_maintenance.sql'));
+    await fs.rm(path.join(legacyMigrations, '000011_companion_caption_provenance.sql'));
+    await fs.rm(path.join(legacyMigrations, '000012_preserve_legacy_captions.sql'));
+
+    const { databasePath } = runStartupMigrations({ migrationsDirectory: legacyMigrations });
+    const legacy = new DatabaseSync(databasePath);
+    try {
+      legacy.exec(`
+        INSERT INTO folders (id, slug, name, folder_path) VALUES (11, 'photos', 'Photos', 'photos');
+        INSERT INTO images (id, folder_id, filename, extension, relative_path, absolute_path, file_size,
+          width, height, mime_type, checksum_or_fingerprint, mtime_ms, first_seen_at, sort_timestamp, thumbnail_path, preview_path)
+        VALUES (22, 11, 'photo.jpg', '.jpg', 'photos/photo.jpg', '/gallery/photos/photo.jpg', 1024,
+          16, 12, 'image/jpeg', 'fixture', 1, CURRENT_TIMESTAMP, 1, 'thumb.webp', 'preview.webp');
+        INSERT INTO posts (id, folder_id, source_path, sort_timestamp) VALUES (33, 11, 'photos/photo.jpg', 1);
+        INSERT INTO post_items (post_id, image_id, position) VALUES (33, 22, 1);
+        INSERT INTO post_share_links (id, post_id, token_hash, token_prefix) VALUES (44, 33, 'fixture-hash', 'fixture');
+      `);
+      expect(listAppliedVersions(legacy)).toContain('000006');
+      expect(tableExists(legacy, 'media_sources')).toBe(false);
+    } finally {
+      legacy.close();
+    }
+
+    try {
+      for (let boot = 0; boot < 2; boot++) {
+        const database = databaseManager.connection;
+        expect(listAppliedVersions(database)).toEqual(['000001', '000002', '000004', '000005', '000006', '000007', '000008', '000010', '000011', '000012']);
+        expect(tableExists(database, 'video_preview_reclamation_items')).toBe(true);
+        const source = database.prepare("SELECT id FROM media_sources WHERE kind='local' AND managed_by='environment'").all();
+        expect(source).toHaveLength(1);
+        expect(database.prepare('SELECT source_id, thumbnail_path FROM images WHERE id = 22').get())
+          .toEqual({ source_id: source[0].id, thumbnail_path: 'thumb.webp' });
+        expect(database.prepare('SELECT source_id FROM posts WHERE id = 33').get()).toEqual({ source_id: source[0].id });
+        expect(database.prepare('SELECT post_id, token_hash, token_prefix FROM post_share_links WHERE id = 44').get())
+          .toEqual({ post_id: 33, token_hash: 'fixture-hash', token_prefix: 'fixture' });
+        expect(database.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+        databaseManager.close();
+      }
+    } finally {
+      databaseManager.close();
+    }
+  });
+
   it('runs the baseline migration for a fresh database', async () => {
     const { BASELINE_MIGRATION_VERSION, runStartupMigrations } = await importMigrationModule();
 
@@ -149,11 +224,102 @@ describe.sequential('dbmate startup migrations', () => {
       expect(tableHasColumn(database, 'collection_items', 'post_id')).toBe(true);
       expect(tableHasColumn(database, 'scan_runs', 'warning_count')).toBe(true);
       expect(tableHasColumn(database, 'scan_runs', 'warning_text')).toBe(true);
-      expect(listAppliedVersions(database)).toEqual([BASELINE_MIGRATION_VERSION, '000002', '000004', '000005']);
+      expect(listAppliedVersions(database)).toEqual([BASELINE_MIGRATION_VERSION, '000002', '000004', '000005', '000006', '000007', '000008', '000010', '000011', '000012']);
     } finally {
       database.close();
     }
   });
+
+  it('waits for an exclusive lock on the first runtime connection before bootstrap schema access', async () => {
+    const databasePath = path.join(tempRoot, 'db', 'gallery.sqlite');
+    await fs.mkdir(path.dirname(databasePath), { recursive: true });
+    const seed = new DatabaseSync(databasePath);
+    seed.exec("CREATE TABLE cold_start_probe (value TEXT); INSERT INTO cold_start_probe VALUES ('preserved')");
+    seed.close();
+
+    const { databaseManager } = await importDatabaseModule();
+    const blocker = new Worker(`
+      const { parentPort, workerData } = require('node:worker_threads');
+      const { DatabaseSync } = require('node:sqlite');
+      const database = new DatabaseSync(workerData.databasePath);
+      database.exec('BEGIN EXCLUSIVE');
+      parentPort.postMessage('locked');
+      setTimeout(() => {
+        database.exec('ROLLBACK');
+        database.close();
+      }, 500);
+    `, { eval: true, workerData: { databasePath } });
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        blocker.once('message', () => resolve());
+        blocker.once('error', reject);
+      });
+
+      // No runtime connection has been opened yet. This must wait in the
+      // migration bootstrap, before the runtime connection is configured.
+      const database = databaseManager.connection;
+      expect(listAppliedVersions(database)).toEqual(['000001', '000002', '000004', '000005', '000006', '000007', '000008', '000010', '000011', '000012']);
+      expect(database.prepare('SELECT value FROM cold_start_probe').get()).toEqual({ value: 'preserved' });
+    } finally {
+      databaseManager.close();
+      await blocker.terminate();
+    }
+  });
+
+  it.each(['SQL migrations', 'post-migration schema validation'])(
+    'waits for an exclusive lock during %s',
+    async (phase) => {
+      const databasePath = path.join(tempRoot, 'db', 'gallery.sqlite');
+      await fs.mkdir(path.dirname(databasePath), { recursive: true });
+      const { runStartupMigrations } = await importMigrationModule();
+      const signal = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+      const blocker = new Worker(`
+        const { parentPort, workerData } = require('node:worker_threads');
+        const { DatabaseSync } = require('node:sqlite');
+        parentPort.once('message', () => {
+          const database = new DatabaseSync(workerData.databasePath);
+          database.exec('BEGIN EXCLUSIVE');
+          const signal = new Int32Array(workerData.signal);
+          Atomics.store(signal, 0, 1);
+          Atomics.notify(signal, 0);
+          setTimeout(() => {
+            database.exec('ROLLBACK');
+            database.close();
+          }, 500);
+        });
+      `, { eval: true, workerData: { databasePath, signal: signal.buffer } });
+
+      function acquireLock(): void {
+        blocker.postMessage('lock');
+        // The migration runner is synchronous, so use a worker handshake to
+        // hold the lock at the selected boundary before continuing startup.
+        expect(Atomics.wait(signal, 0, 0, 3000)).not.toBe('timed-out');
+        expect(Atomics.load(signal, 0)).toBe(1);
+      }
+
+      try {
+        runStartupMigrations({
+          databasePath,
+          spawnSyncImpl: ((command, args, options) => {
+            if (phase === 'SQL migrations') acquireLock();
+            const result = spawnSync(command, args, options);
+            if (phase === 'post-migration schema validation') acquireLock();
+            return result;
+          }) as typeof spawnSync
+        });
+
+        const database = new DatabaseSync(databasePath);
+        try {
+          expect(listAppliedVersions(database)).toEqual(['000001', '000002', '000004', '000005', '000006', '000007', '000008', '000010', '000011', '000012']);
+        } finally {
+          database.close();
+        }
+      } finally {
+        await blocker.terminate();
+      }
+    }
+  );
 
   it('marks an existing pre-dbmate database as baseline without dropping indexed data', async () => {
     const databasePath = path.join(tempRoot, 'db', 'gallery.sqlite');
@@ -244,7 +410,7 @@ describe.sequential('dbmate startup migrations', () => {
     const database = new DatabaseSync(databasePath);
 
     try {
-      expect(listAppliedVersions(database)).toEqual([BASELINE_MIGRATION_VERSION, '000002', '000004', '000005']);
+      expect(listAppliedVersions(database)).toEqual([BASELINE_MIGRATION_VERSION, '000002', '000004', '000005', '000006', '000007', '000008', '000010', '000011', '000012']);
       expect(tableExists(database, 'collections')).toBe(true);
       expect(tableHasColumn(database, 'folders', 'avatar_image_id')).toBe(true);
       expect(tableHasColumn(database, 'folders', 'avatar_source')).toBe(true);
@@ -261,11 +427,13 @@ describe.sequential('dbmate startup migrations', () => {
       expect(listForeignKeySignatures(database, 'folders')).toEqual([
         'avatar_image_id->images.id:NO ACTION',
         'carousel_owner_folder_id->folders.id:SET NULL',
+        'source_id->media_sources.id:NO ACTION',
         'story_owner_folder_id->folders.id:SET NULL'
       ]);
       expect(listForeignKeySignatures(database, 'images')).toEqual([
         'folder_id->folders.id:CASCADE',
-        'place_id->places.id:SET NULL'
+        'place_id->places.id:SET NULL',
+        'source_id->media_sources.id:NO ACTION'
       ]);
       expect(getColumnInfo(database, 'images', 'playback_strategy')).toEqual({
         notnull: 1,
@@ -354,9 +522,72 @@ describe.sequential('dbmate startup migrations', () => {
       expect(tableExists(database, 'folder_share_links')).toBe(true);
       expect(tableExists(database, 'folder_share_passwords')).toBe(true);
       expect(tableHasColumn(database, 'folders', 'share_password_version')).toBe(true);
-      expect(listAppliedVersions(database)).toEqual(['000001', '000002', '000004', '000005']);
+      expect(listAppliedVersions(database)).toEqual(['000001', '000002', '000004', '000005', '000006', '000007', '000008', '000010', '000011', '000012']);
     } finally {
       database.close();
+    }
+  });
+
+  it('backfills only previously indexed local videos without changing their data', async () => {
+    const { runStartupMigrations } = await importMigrationModule();
+    const migrationName = '000008_local_video_delivery.sql';
+    const previousMigrations = await createTestMigrationsDirectory(tempRoot);
+    await fs.rm(path.join(previousMigrations, migrationName));
+    await fs.rm(path.join(previousMigrations, '000010_video_delivery_maintenance.sql'));
+    await fs.rm(path.join(previousMigrations, '000011_companion_caption_provenance.sql'));
+    await fs.rm(path.join(previousMigrations, '000012_preserve_legacy_captions.sql'));
+    const { databasePath } = runStartupMigrations({ migrationsDirectory: previousMigrations });
+    const previous = new DatabaseSync(databasePath);
+    try {
+      previous.exec(`
+        INSERT INTO media_sources (id, name, kind, config_json) VALUES (20, 'Other local gallery', 'local', '{}');
+        INSERT INTO media_sources (id, name, kind, config_json, server_url, api_key_ciphertext)
+        VALUES (21, 'Immich', 'immich', '{}', 'http://immich.test', 'fixture');
+        INSERT INTO folders (id, name, slug, folder_path, source_id)
+        SELECT id + 100, name, 'folder-' || id, 'album', id FROM media_sources;
+        INSERT INTO images (
+          id, folder_id, source_id, filename, extension, relative_path, absolute_path,
+          file_size, width, height, media_type, mime_type, checksum_or_fingerprint,
+          mtime_ms, first_seen_at, sort_timestamp, thumbnail_path, preview_path, caption, is_trashed
+        )
+        SELECT id, id, source_id, 'clip.mp4', '.mp4', 'album/clip.mp4', '/fixture/clip.mp4',
+          512, 640, 480, 'video', 'video/mp4', 'fixture', 1, CURRENT_TIMESTAMP, 500,
+          'poster.webp', 'preview-' || id || '.mp4', 'original caption', 1
+        FROM folders;
+        UPDATE images SET media_type = 'image' WHERE id = 120;
+        INSERT INTO images (
+          id, folder_id, source_id, filename, extension, relative_path, absolute_path,
+          file_size, width, height, media_type, mime_type, checksum_or_fingerprint,
+          mtime_ms, first_seen_at, sort_timestamp, thumbnail_path, preview_path
+        ) VALUES (200, 120, 20, 'second.mp4', '.mp4', 'album/second.mp4', '/other/second.mp4',
+          512, 640, 480, 'video', 'video/mp4', 'fixture-2', 1, CURRENT_TIMESTAMP, 600,
+          'poster2.webp', 'preview2.mp4');
+        INSERT INTO posts (id, folder_id, source_id, source_path, sort_timestamp, is_trashed)
+        SELECT id + 1000, folder_id, source_id, relative_path, sort_timestamp, is_trashed FROM images;
+        INSERT INTO post_items (post_id, image_id, position)
+        SELECT id + 1000, id, 1 FROM images;
+      `);
+    } finally {
+      previous.close();
+    }
+
+    runStartupMigrations({ databasePath });
+    const upgraded = new DatabaseSync(databasePath);
+    try {
+      expect(upgraded.prepare(`
+        SELECT kind, media_type, video_delivery_policy, video_metadata_json
+        FROM images JOIN media_sources ON images.source_id = media_sources.id
+        ORDER BY images.id
+      `).all()).toEqual([
+        { kind: 'local', media_type: 'video', video_delivery_policy: 'legacy', video_metadata_json: null },
+        { kind: 'local', media_type: 'image', video_delivery_policy: null, video_metadata_json: null },
+        { kind: 'immich', media_type: 'video', video_delivery_policy: null, video_metadata_json: null },
+        { kind: 'local', media_type: 'video', video_delivery_policy: 'legacy', video_metadata_json: null }
+      ]);
+      expect(upgraded.prepare('SELECT caption, preview_path, is_trashed, sort_timestamp FROM images WHERE id = 101').get())
+        .toEqual({ caption: 'original caption', preview_path: 'preview-101.mp4', is_trashed: 1, sort_timestamp: 500 });
+    } finally {
+      upgraded.close();
     }
   });
 
@@ -366,7 +597,7 @@ describe.sequential('dbmate startup migrations', () => {
     await fs.mkdir(path.dirname(databasePath), { recursive: true });
     const migrationsDirectory = await createTestMigrationsDirectory(tempRoot, [
       [
-        '000003_add_test_note.sql',
+        '000009_add_pending_note.sql',
         `-- migrate:up
 
 ALTER TABLE images ADD COLUMN migration_note TEXT NULL;
@@ -387,7 +618,7 @@ ALTER TABLE images ADD COLUMN migration_note TEXT NULL;
 
     try {
       expect(tableHasColumn(database, 'images', 'migration_note')).toBe(true);
-      expect(listAppliedVersions(database)).toEqual([BASELINE_MIGRATION_VERSION, '000002', '000003', '000004', '000005']);
+      expect(listAppliedVersions(database)).toEqual([BASELINE_MIGRATION_VERSION, '000002', '000004', '000005', '000006', '000007', '000008', '000009', '000010', '000011', '000012']);
     } finally {
       database.close();
     }
@@ -478,7 +709,7 @@ ALTER TABLE images ADD COLUMN migration_note TEXT NULL;
     const { runStartupMigrations } = await importMigrationModule();
     const migrationsDirectory = await createTestMigrationsDirectory(tempRoot, [
       [
-        '000006_add_test_note.sql',
+        '000009_add_test_note.sql',
         `-- migrate:up
 
 ALTER TABLE images ADD COLUMN migration_note TEXT NULL;
@@ -495,7 +726,7 @@ ALTER TABLE images ADD COLUMN migration_note TEXT NULL;
     const database = new DatabaseSync(databasePath);
 
     try {
-      expect(listAppliedVersions(database)).toEqual(['000001', '000002', '000004', '000005', '000006']);
+      expect(listAppliedVersions(database)).toEqual(['000001', '000002', '000004', '000005', '000006', '000007', '000008', '000009', '000010', '000011', '000012']);
       expect(tableHasColumn(database, 'images', 'migration_note')).toBe(true);
       expect(tableHasColumn(database, 'images', 'caption')).toBe(true);
       expect(database.prepare('SELECT playback_strategy AS playbackStrategy FROM images WHERE id = 1').get()).toEqual({
@@ -530,8 +761,8 @@ ALTER TABLE images ADD COLUMN migration_note TEXT NULL;
     const database = new DatabaseSync(databasePath);
 
     try {
-      expect(listAppliedVersions(database)).toEqual(['000001', '000002', '000003', '000004', '000005']);
-      expect(database.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get()).toEqual({ count: 5 });
+      expect(listAppliedVersions(database)).toEqual(['000001', '000002', '000003', '000004', '000005', '000006', '000007', '000008', '000010', '000011', '000012']);
+      expect(database.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get()).toEqual({ count: 11 });
     } finally {
       database.close();
     }
@@ -562,7 +793,7 @@ ALTER TABLE images ADD COLUMN migration_note TEXT NULL;
       expect(tableExists(repairedDatabase, 'folder_share_links')).toBe(true);
       expect(tableExists(repairedDatabase, 'folder_share_passwords')).toBe(true);
       expect(tableHasColumn(repairedDatabase, 'folders', 'share_password_version')).toBe(true);
-      expect(listAppliedVersions(repairedDatabase)).toEqual(['000001', '000002', '000004', '000005']);
+      expect(listAppliedVersions(repairedDatabase)).toEqual(['000001', '000002', '000004', '000005', '000006', '000007', '000008', '000010', '000011', '000012']);
     } finally {
       repairedDatabase.close();
     }
@@ -574,6 +805,12 @@ ALTER TABLE images ADD COLUMN migration_note TEXT NULL;
     await fs.mkdir(path.dirname(databasePath), { recursive: true });
     const throughFolderSharesMigrations = await createTestMigrationsDirectory(path.join(tempRoot, 'through-folder-shares'));
     await fs.rm(path.join(throughFolderSharesMigrations, '000005_add_posts_and_carousels.sql'));
+    await fs.rm(path.join(throughFolderSharesMigrations, '000006_immich_sources.sql'));
+    await fs.rm(path.join(throughFolderSharesMigrations, '000007_local_source_ownership.sql'));
+    await fs.rm(path.join(throughFolderSharesMigrations, '000008_local_video_delivery.sql'));
+    await fs.rm(path.join(throughFolderSharesMigrations, '000010_video_delivery_maintenance.sql'));
+    await fs.rm(path.join(throughFolderSharesMigrations, '000011_companion_caption_provenance.sql'));
+    await fs.rm(path.join(throughFolderSharesMigrations, '000012_preserve_legacy_captions.sql'));
 
     runStartupMigrations({
       databasePath,
@@ -602,7 +839,7 @@ ALTER TABLE images ADD COLUMN migration_note TEXT NULL;
       expect(tableHasColumn(repairedDatabase, 'folders', 'carousel_owner_folder_id')).toBe(true);
       expect(tableHasColumn(repairedDatabase, 'scan_runs', 'warning_count')).toBe(true);
       expect(tableHasColumn(repairedDatabase, 'scan_runs', 'warning_text')).toBe(true);
-      expect(listAppliedVersions(repairedDatabase)).toEqual(['000001', '000002', '000004', '000005']);
+      expect(listAppliedVersions(repairedDatabase)).toEqual(['000001', '000002', '000004', '000005', '000006', '000007', '000008', '000010', '000011', '000012']);
     } finally {
       repairedDatabase.close();
     }
@@ -707,7 +944,7 @@ THIS IS NOT VALID SQL;
       expect(columnInfo?.dflt_value).toBe('0');
 
       database
-        .prepare('INSERT INTO folders(slug, name, folder_path) VALUES (?, ?, ?)')
+        .prepare("INSERT INTO folders(slug, name, folder_path, source_id) VALUES (?, ?, ?, (SELECT id FROM media_sources WHERE kind='local' AND managed_by='environment'))")
         .run('test-folder', 'Test Folder', 'test-folder');
 
       const inserted = database
@@ -780,6 +1017,12 @@ THIS IS NOT VALID SQL;
     await fs.mkdir(path.dirname(databasePath), { recursive: true });
     const throughFolderSharesMigrations = await createTestMigrationsDirectory(path.join(tempRoot, 'through-folder-shares'));
     await fs.rm(path.join(throughFolderSharesMigrations, '000005_add_posts_and_carousels.sql'));
+    await fs.rm(path.join(throughFolderSharesMigrations, '000006_immich_sources.sql'));
+    await fs.rm(path.join(throughFolderSharesMigrations, '000007_local_source_ownership.sql'));
+    await fs.rm(path.join(throughFolderSharesMigrations, '000008_local_video_delivery.sql'));
+    await fs.rm(path.join(throughFolderSharesMigrations, '000010_video_delivery_maintenance.sql'));
+    await fs.rm(path.join(throughFolderSharesMigrations, '000011_companion_caption_provenance.sql'));
+    await fs.rm(path.join(throughFolderSharesMigrations, '000012_preserve_legacy_captions.sql'));
     runStartupMigrations({ databasePath, migrationsDirectory: throughFolderSharesMigrations });
 
     const legacyDatabase = new DatabaseSync(databasePath);

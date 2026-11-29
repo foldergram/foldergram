@@ -1,6 +1,6 @@
 <template>
-  <article class="bg-transparent">
-    <div class="flex items-center justify-between gap-4 px-4 py-[0.55rem]">
+  <article ref="feedCardElement" class="bg-transparent">
+    <div class="feed-card__header flex items-center justify-between gap-4 px-4 py-[0.8rem]">
       <div class="feed-card__folder flex items-center gap-[0.72rem] min-w-0">
         <button
           v-if="showHomeStoryAvatar"
@@ -59,8 +59,10 @@
       v-if="isCarousel"
       v-model="carouselIndex"
       class="rounded-[0.5rem] border border-border"
+      :style="mediaFrameStyle(mediaAspectRatio, true)"
       :items="item.mediaItems!"
       :prefer-preview="isHomeContext"
+      stream-on-play
       :retry-while="appStore.isScanning"
       :loading="isHomeContext ? 'eager' : 'lazy'"
       :muted="appStore.videoMuted"
@@ -95,11 +97,12 @@
     <div
       v-else-if="item.mediaType === 'image'"
       class="relative block overflow-hidden rounded-[0.5rem] border border-border bg-surface-alt select-none"
-      :style="{ aspectRatio: mediaAspectRatio, touchAction: 'manipulation' }"
+      :style="{ ...mediaFrameStyle(mediaAspectRatio), touchAction: 'manipulation' }"
       @click="handleHomeImageClick"
     >
       <ResilientImage
         :src="homeImageSrc"
+        :fallback-src="homeImageFallback"
         :alt="item.filename"
         loading="lazy"
         :retry-while="appStore.isScanning"
@@ -115,9 +118,9 @@
       v-else
       ref="homeVideoTarget"
       class="feed-card__video-shell relative block overflow-hidden rounded-[0.5rem] border border-border bg-surface-alt"
-      :class="{ 'feed-card__video-shell--interactive': showHomeVideoSurfaceControls }"
-      :style="{ aspectRatio: homeVideoAspectRatio }"
-      :aria-label="showHomeVideoSurfaceControls ? 'Toggle playback' : undefined"
+      :class="{ 'feed-card__video-shell--interactive': showHomeVideoSurfaceControls, 'feed-card__video-shell--fit': fitTallMedia }"
+      :style="homeVideoFrameStyle"
+      :aria-label="showHomeVideoSurfaceControls ? (isHomeVideoFullscreen ? t('post.viewer.togglePlayback') : openMediaLabel) : undefined"
       :role="showHomeVideoSurfaceControls ? 'button' : undefined"
       :tabindex="showHomeVideoSurfaceControls ? 0 : -1"
       @click="handleHomeVideoSurfaceClick"
@@ -126,18 +129,31 @@
       <media-player
         ref="homePlayerElement"
         class="feed-card__player"
-        :src.prop="homeVideoSource"
+        :src.prop="streaming.source.value ?? homeVideoSource"
         :title.prop="item.filename"
         :fullscreenOrientation.prop="'none'"
         :playsInline.prop="true"
         :muted.prop="appStore.videoMuted"
+        :storage.prop="videoMuteStorage"
         :loop.prop="true"
         load="visible"
         preload="metadata"
         @fullscreen-change="handleHomeVideoFullscreenChange"
+        @media-mute-request="appStore.setVideoMuted(true)"
+        @media-unmute-request="appStore.setVideoMuted(false)"
+        @media-volume-change-request="appStore.setVideoMuted($event.detail === 0)"
       >
-        <media-provider />
+        <media-provider :loaders.prop="streaming.loaders" />
+        <LocalVideoFeedback
+          v-if="streaming.source.value"
+          :poster="item.thumbnailUrl"
+          :cover-fit="fitTallMedia || isHomeVideoFullscreen ? 'contain' : 'cover'"
+          :active="showHomeVideoControls"
+          :state="streaming.state.value"
+          @retry="streaming.play"
+        />
         <media-poster
+          v-else
           :src.prop="item.thumbnailUrl"
           :alt.prop="item.filename"
         />
@@ -149,7 +165,7 @@
             <div v-if="showHomeVideoControls" class="feed-card__player-controls-group">
               <media-play-button
                 class="feed-card__player-control"
-                aria-label="Toggle playback"
+                :aria-label="t('post.viewer.togglePlayback')"
               >
                 <span
                   class="feed-card__player-control-icon feed-card__player-play-icon feed-card__player-play-icon--play i-fluent-play-16-filled"
@@ -166,7 +182,7 @@
             <div v-if="showHomeVideoControls" class="feed-card__player-controls-group">
               <media-mute-button
                 class="feed-card__player-control"
-                aria-label="Toggle sound"
+                :aria-label="t('post.viewer.toggleSound')"
               >
                 <span
                   class="feed-card__player-control-icon feed-card__player-mute-icon feed-card__player-mute-icon--on i-fluent-speaker-2-16-regular"
@@ -179,7 +195,7 @@
               </media-mute-button>
               <media-fullscreen-button
                 class="feed-card__player-control"
-                aria-label="Toggle fullscreen"
+                :aria-label="t('post.viewer.toggleFullscreen')"
                 target="media"
               >
                 <span
@@ -196,7 +212,7 @@
         </VideoProgressFooter>
       </media-player>
       <div
-        v-if="showHomeVideoPausedIndicator"
+        v-if="showHomeVideoPausedIndicator && !streaming.state.value.pending && !streaming.state.value.failed"
         class="feed-card__pause-indicator"
         aria-hidden="true"
       >
@@ -256,7 +272,7 @@
         </div>
         <div class="flex items-center gap-[0.65rem]">
           <a
-            v-if="isHomeContext && appStore.allowDownloads"
+            v-if="isHomeContext && appStore.allowDownloads && item.originalDownloadsAllowed !== false"
             class="inline-flex items-center justify-center w-8 h-8 border-0 bg-transparent cursor-pointer color-inherit transition-[opacity,transform] duration-180 hover:opacity-72 hover:-translate-y-px"
             :href="downloadOriginalMediaUrl"
             download
@@ -276,6 +292,7 @@
           </a>
           <a
             class="inline-flex items-center justify-center w-8 h-8 border-0 bg-transparent cursor-pointer color-inherit transition-[opacity,transform] duration-180 hover:opacity-72 hover:-translate-y-px"
+            v-if="item?.originalDownloadsAllowed !== false && !isActiveLocalHeic"
             :href="originalMediaUrl"
             target="_blank"
             rel="noreferrer"
@@ -305,7 +322,7 @@
         {{ caption }}
       </p>
       <p class="m-0 text-muted text-[0.72rem] uppercase tracking-[0.05em]">
-        {{ formattedDate }}
+        {{ formattedDate }}<span v-if="item.sourceKind === 'immich'"> · Immich</span>
       </p>
     </div>
 
@@ -321,6 +338,7 @@
           <span>{{ t('post.viewer.editCaption') }}</span>
         </button>
         <button
+          v-if="item.originalDownloadsAllowed !== false"
           class="flex items-center gap-[0.8rem] w-full px-4 py-[0.95rem] border-0 border-b border-border text-text bg-transparent cursor-pointer text-left"
           type="button"
           @click="openOriginal"
@@ -338,7 +356,7 @@
           <span>{{ t('post.viewer.openOriginalFile') }}</span>
         </button>
         <button
-          v-if="authStore.canDeleteMedia"
+          v-if="authStore.canDeleteMedia && item?.sourceKind !== 'immich'"
           class="flex items-center gap-[0.8rem] w-full px-4 py-[0.95rem] border-0 border-b border-border text-[#d93025] bg-transparent cursor-pointer text-left disabled:opacity-70 disabled:cursor-wait"
           type="button"
           :disabled="deleting"
@@ -397,7 +415,7 @@
       @confirm="confirmDelete"
     >
       <template #details>
-        <label class="flex items-start gap-3 mt-3 cursor-pointer select-none">
+        <label v-if="item?.canWriteOriginals !== false" class="flex items-start gap-3 mt-3 cursor-pointer select-none">
           <input
             v-model="deleteOriginalFromDisk"
             class="mt-[0.2rem]"
@@ -431,12 +449,13 @@ import 'vidstack/bundle';
 
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { RouterLink, useRoute } from 'vue-router';
-import type { PlayerSrc } from 'vidstack';
+import { RouterLink, useRoute, useRouter } from 'vue-router';
+import type { MediaFullscreenChangeEvent, PlayerSrc } from 'vidstack';
 import type { MediaPlayerElement } from 'vidstack/elements';
 
 import { deleteImage, trashImage } from '../api/gallery';
 import { useImageCaptionEditor } from '../composables/useImageCaptionEditor';
+import { useNativeVideoMuteSync } from '../composables/useNativeVideoMuteSync';
 import { useAppStore } from '../stores/app';
 import { useAuthStore } from '../stores/auth';
 import { useFeedStore } from '../stores/feed';
@@ -448,13 +467,16 @@ import { resolveDisplayCaption } from '../utils/caption';
 import { formatFolderTitle } from '../utils/folder-titles';
 import { formatMediaDuration, formatVideoTimestamp } from '../utils/media';
 import { resolveFeedAspectRatio } from '../utils/media-layout';
-import { getOriginalMediaDownloadUrl, getOriginalMediaUrl } from '../utils/original-media';
+import { getOriginalMediaDownloadUrl, getOriginalMediaUrl, isHeicMedia } from '../utils/original-media';
+import { applyVideoMutePreference, createVideoMuteStorage } from '../utils/video-mute';
 import Avatar from './Avatar.vue';
 import CarouselMediaStage from './CarouselMediaStage.vue';
 import CollectionBookmark from './CollectionBookmark.vue';
 import ConfirmDialog from './ConfirmDialog.vue';
 import PostCaptionModal from './PostCaptionModal.vue';
+import LocalVideoFeedback from './LocalVideoFeedback.vue';
 import ResilientImage from './ResilientImage.vue';
+import { useLocalVideoPlayback } from '../composables/useLocalVideoPlayback';
 import VideoProgressFooter from './VideoProgressFooter.vue';
 
 interface HomeVideoVisibilityChange {
@@ -466,6 +488,12 @@ interface HomeVideoVisibilityChange {
 const HOME_IMAGE_DOUBLE_TAP_WINDOW_MS = 320;
 const HOME_VIDEO_OBSERVER_THRESHOLDS = [0, 0.2, 0.4, 0.6, 0.8, 1];
 
+function createHomeReelSessionKey(): string {
+  // getRandomValues also works when self-hosted over plain HTTP on a LAN.
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return `home:${Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')}`;
+}
+
 const props = withDefaults(
   defineProps<{
     item: FeedItem;
@@ -473,11 +501,14 @@ const props = withDefaults(
     hasAvatarStory?: boolean;
     context?: 'default' | 'home';
     isActiveVideo?: boolean;
+    nextVideoPlaybackUrl?: string;
+    fitTallMedia?: boolean;
   }>(),
   {
     hasAvatarStory: false,
     context: 'default',
-    isActiveVideo: false
+    isActiveVideo: false,
+    fitTallMedia: false
   }
 );
 
@@ -487,12 +518,14 @@ const emit = defineEmits<{
 }>();
 
 const appStore = useAppStore();
+const videoMuteStorage = createVideoMuteStorage(() => appStore.videoMuted);
 const authStore = useAuthStore();
 const feedStore = useFeedStore();
 const likesStore = useLikesStore();
 const foldersStore = useFoldersStore();
 const momentsStore = useMomentsStore();
 const route = useRoute();
+const router = useRouter();
 const { t, locale } = useI18n();
 const menuOpen = ref(false);
 const deleting = ref(false);
@@ -500,8 +533,17 @@ const confirmDeleteOpen = ref(false);
 const deleteOriginalFromDisk = ref(false);
 const deleteError = ref<string | null>(null);
 const isEditingCaption = ref(false);
+const feedCardElement = ref<HTMLElement | null>(null);
+const availableMediaWidth = ref(0);
 const homeVideoTarget = ref<HTMLElement | null>(null);
 const homePlayerElement = ref<MediaPlayerElement | null>(null);
+const streaming = useLocalVideoPlayback(() => props.item.videoPlaybackUrl, {
+  active: () => props.isActiveVideo,
+  autoplay: () => true,
+  next: () => props.nextVideoPlaybackUrl,
+  onAutoplayBlocked: () => { isHomeVideoPaused.value = true; }
+});
+useNativeVideoMuteSync(homePlayerElement, () => appStore.videoMuted, (muted) => appStore.setVideoMuted(muted));
 const loadedHomeVideoAspectRatio = ref<string | null>(null);
 const isHomeVideoPaused = ref(false);
 const isHomeVideoFullscreen = ref(false);
@@ -512,9 +554,10 @@ const heartBurstEl = ref<HTMLElement | null>(null);
 const carouselIndex = ref(0);
 
 let homeImageTapResetTimer: ReturnType<typeof setTimeout> | null = null;
+let mediaFrameResizeObserver: ResizeObserver | null = null;
 let homeVideoObserver: IntersectionObserver | null = null;
-let homeVideoMuteSyncToken = 0;
-let homePlayerReady = false;
+let homeVideoResizeObserver: ResizeObserver | null = null;
+let homeVideoMaximumRatio = 1;
 let removeHomePlayerEventListeners: (() => void) | null = null;
 const {
   saving: captionSaving,
@@ -523,11 +566,10 @@ const {
   clearError: clearCaptionError
 } = useImageCaptionEditor();
 
-const imageRoute = computed(() => ({
-  name: 'image',
-  params: { id: String(props.item.id) },
-  query: route.query
-}));
+const imageRoute = computed(() => props.item.mediaType === 'video'
+  ? { name: 'reels', params: { id: String(props.item.id) }, query: { from: props.context === 'home' ? 'home' : undefined } }
+  : { name: 'image', params: { id: String(props.item.id) }, query: route.query }
+);
 const isHomeContext = computed(() => props.context === 'home');
 const isCarousel = computed(() => props.item.postType === 'carousel' && (props.item.mediaItems?.length ?? 0) > 1);
 const showHomeStoryAvatar = computed(() => isHomeContext.value && props.hasAvatarStory);
@@ -550,11 +592,92 @@ const formattedDate = computed(() =>
 const formattedDuration = computed(() => formatMediaDuration(props.item.durationMs));
 const mediaAspectRatio = computed(() => resolveFeedAspectRatio(props.item.width, props.item.height));
 const homeVideoAspectRatio = computed(() => loadedHomeVideoAspectRatio.value ?? mediaAspectRatio.value);
-const homeImageSrc = computed(() => (props.item.isAnimated ? props.item.previewUrl : props.item.thumbnailUrl));
+// Instagram's desktop Home Reel frame is 468 × 585 (4:5). Keep that
+// crop independently of the source video's portrait, square or landscape ratio.
+// Narrow feed columns scale proportionally instead of stretching the video.
+const homeVideoFrameStyle = computed(() => ({
+  // Keep the 4:5 preview geometry, but shrink it proportionally when the
+  // user opts into viewport fitting on shorter screens.
+  width: props.fitTallMedia
+    ? 'min(100%, 468px, calc((100dvh - 32px) * 4 / 5))'
+    : 'min(100%, 468px)',
+  aspectRatio: '4 / 5',
+  marginInline: 'auto'
+}));
+const viewportHeight = ref(typeof window === 'undefined' ? 800 : window.innerHeight);
+
+function mediaFrameStyle(aspectRatio: string, keepControlsWidth = false) {
+  if (!props.fitTallMedia || !isHomeContext.value || availableMediaWidth.value <= 0) {
+    return { aspectRatio };
+  }
+
+  const [widthRatio, heightRatio] = aspectRatio.split('/').map(value => Number(value.trim()));
+  const ratio = widthRatio > 0 && heightRatio > 0 ? widthRatio / heightRatio : 1;
+  const naturalHeight = availableMediaWidth.value / ratio;
+  const fitsViewport = naturalHeight <= viewportHeight.value;
+  // Fit the media itself. Leave images that already fit alone, regardless of caption height.
+  const mediaHeight = fitsViewport ? naturalHeight : Math.max(96, viewportHeight.value - 32);
+  if (keepControlsWidth) {
+    // Keep the controls full-width and give percentage-height media a definite frame.
+    return { aspectRatio, width: '100%', height: `${mediaHeight}px` };
+  }
+  if (fitsViewport) return { aspectRatio };
+  const width = Math.min(availableMediaWidth.value, mediaHeight * ratio);
+  return {
+    aspectRatio,
+    width: `${width}px`,
+    maxWidth: '100%',
+    marginInline: 'auto'
+  };
+}
+
+function updateViewportHeight() {
+  viewportHeight.value = window.innerHeight;
+  if (props.fitTallMedia && isHomeContext.value) {
+    availableMediaWidth.value = feedCardElement.value?.getBoundingClientRect().width ?? 0;
+  }
+}
+
+function observeMediaFrameWidth() {
+  mediaFrameResizeObserver?.disconnect();
+  mediaFrameResizeObserver = null;
+  const card = feedCardElement.value;
+  if (!card || !props.fitTallMedia || !isHomeContext.value) return;
+
+  // Measure the full card, so shrinking a photo never changes the available width.
+  availableMediaWidth.value = card.getBoundingClientRect().width;
+  if (typeof ResizeObserver !== 'undefined') {
+    mediaFrameResizeObserver = new ResizeObserver(([entry]) => {
+      if (entry) availableMediaWidth.value = entry.contentRect.width;
+    });
+    mediaFrameResizeObserver.observe(card);
+  }
+}
+
+watch([feedCardElement, isHomeContext, () => props.fitTallMedia], observeMediaFrameWidth, { flush: 'post' });
+
+const prefersHighQualityHomeImage = computed(() =>
+  isHomeContext.value && props.item.sourceKind === 'immich' && props.item.mediaType === 'image' &&
+  !props.item.isAnimated && props.item.homeFeedImageQuality === 'high'
+);
+const homeImageSrc = computed(() => props.item.isAnimated
+  ? props.item.previewUrl
+  : prefersHighQualityHomeImage.value
+    ? props.item.previewUrl || props.item.thumbnailUrl
+    : props.item.thumbnailUrl
+);
+const homeImageFallback = computed(() => prefersHighQualityHomeImage.value && props.item.previewUrl
+  ? props.item.thumbnailUrl
+  : null
+);
 const activeMediaImageId = computed(() =>
-  isCarousel.value ? props.item.mediaItems?.[carouselIndex.value]?.imageId ?? props.item.id : props.item.id
+  isCarousel.value
+    ? props.item.mediaItems?.[carouselIndex.value]?.imageId ?? props.item.id
+    : props.item.mediaItems?.[0]?.imageId ?? props.item.id
 );
 const originalMediaUrl = computed(() => getOriginalMediaUrl(activeMediaImageId.value));
+const isActiveLocalHeic = computed(() => props.item.sourceKind !== 'immich'
+  && isHeicMedia(props.item.mediaItems?.find(media => media.imageId === activeMediaImageId.value) ?? { filename: props.item.filename }));
 const downloadOriginalMediaUrl = computed(() => getOriginalMediaDownloadUrl(activeMediaImageId.value));
 const homeVideoSource = computed<PlayerSrc>(() => ({
   src: props.item.previewUrl,
@@ -630,7 +753,10 @@ function handleImageNavigation(event: MouseEvent, navigate: () => void) {
 
   event.preventDefault();
 
-  if (shouldOpenPostInModal.value) {
+  if (props.item.mediaType === 'video') {
+    // Reel routes are full-page navigation, not image modals.
+    appStore.clearImageModalBackground();
+  } else if (shouldOpenPostInModal.value) {
     appStore.setImageModalBackground(route.fullPath);
   }
 
@@ -705,14 +831,55 @@ function syncHomeVideoTimelineState(player: MediaPlayerElement | null = homePlay
 }
 
 function stopHomeVideoObserver(options: { clearVisibility?: boolean } = {}) {
-  if (homeVideoObserver) {
-    homeVideoObserver.disconnect();
-    homeVideoObserver = null;
-  }
+  homeVideoObserver?.disconnect();
+  homeVideoObserver = null;
+  homeVideoResizeObserver?.disconnect();
+  homeVideoResizeObserver = null;
+  window.removeEventListener('resize', updateHomeVideoObserver);
 
   if (options.clearVisibility ?? true) {
     emitHomeVideoVisibility(0);
   }
+}
+
+function updateHomeVideoObserver() {
+  const target = homeVideoTarget.value;
+  if (!target) {
+    return;
+  }
+
+  const { width, height } = target.getBoundingClientRect();
+  const viewportWidth = document.documentElement.clientWidth || window.innerWidth;
+  const viewportHeight = document.documentElement.clientHeight || window.innerHeight;
+  // Oversized videos can fill the viewport while showing very little of their total area.
+  const maximumRatio = width > 0 && height > 0
+    ? Math.min(width, viewportWidth) / width * (Math.min(height, viewportHeight) / height)
+    : 1;
+
+  if (homeVideoObserver && homeVideoMaximumRatio === maximumRatio) {
+    return;
+  }
+
+  homeVideoObserver?.disconnect();
+  homeVideoMaximumRatio = maximumRatio;
+  const observer = new IntersectionObserver(
+    (entries) => {
+      const entry = entries[0];
+      if (!entry || homeVideoObserver !== observer) {
+        return;
+      }
+
+      const centerOffset = Math.abs(entry.boundingClientRect.top + entry.boundingClientRect.height / 2 - window.innerHeight / 2);
+      const visibleRatio = entry.isIntersecting ? Math.min(1, entry.intersectionRatio / maximumRatio) : 0;
+      emitHomeVideoVisibility(visibleRatio, centerOffset);
+    },
+    {
+      threshold: HOME_VIDEO_OBSERVER_THRESHOLDS.map((threshold) => threshold * maximumRatio)
+    }
+  );
+
+  homeVideoObserver = observer;
+  observer.observe(target);
 }
 
 function startHomeVideoObserver() {
@@ -720,37 +887,20 @@ function startHomeVideoObserver() {
     return;
   }
 
-  homeVideoObserver = new IntersectionObserver(
-    (entries) => {
-      const entry = entries[0];
-      if (!entry) {
-        return;
-      }
-
-      const centerOffset = Math.abs(entry.boundingClientRect.top + entry.boundingClientRect.height / 2 - window.innerHeight / 2);
-      emitHomeVideoVisibility(entry.isIntersecting ? entry.intersectionRatio : 0, centerOffset);
-    },
-    {
-      threshold: HOME_VIDEO_OBSERVER_THRESHOLDS
-    }
-  );
-
-  homeVideoObserver.observe(homeVideoTarget.value);
+  updateHomeVideoObserver();
+  window.addEventListener('resize', updateHomeVideoObserver);
+  if (typeof ResizeObserver !== 'undefined') {
+    homeVideoResizeObserver = new ResizeObserver(updateHomeVideoObserver);
+    homeVideoResizeObserver.observe(homeVideoTarget.value);
+  }
 }
 
 function syncHomeVideoMuted(player: MediaPlayerElement, muted: boolean) {
-  const token = ++homeVideoMuteSyncToken;
-  player.muted = muted;
-
-  requestAnimationFrame(() => {
-    if (homeVideoMuteSyncToken === token) {
-      homeVideoMuteSyncToken = 0;
-    }
-  });
+  applyVideoMutePreference(player, muted);
 }
 
 async function syncHomeVideoPlayback() {
-  if (!isHomeContext.value || props.item.mediaType !== 'video') {
+  if (!isHomeContext.value || props.item.mediaType !== 'video' || streaming.source.value) {
     return;
   }
 
@@ -775,18 +925,8 @@ async function syncHomeVideoPlayback() {
     isHomeVideoPaused.value = false;
     return;
   } catch {
-    if (appStore.videoMuted) {
-      // Ignore autoplay rejections and leave manual controls available when focused.
-      return;
-    }
-  }
-
-  syncHomeVideoMuted(player, true);
-
-  try {
-    await player.play();
-  } catch {
-    // Ignore autoplay rejections and leave manual controls available when focused.
+    // Preserve the shared sound preference when the browser blocks autoplay.
+    isHomeVideoPaused.value = showHomeVideoSurfaceControls.value;
   }
 }
 
@@ -838,13 +978,31 @@ async function handleHomeVideoSurfaceClick(event: MouseEvent) {
     return;
   }
 
+  if (isHomeContext.value && !isHomeVideoFullscreen.value) {
+    // Make the clicked Reel surface the return-focus target for its modal.
+    // Keyboard activation already focuses the surface before Enter/Space.
+    if (event.currentTarget instanceof HTMLElement) {
+      event.currentTarget.focus({ preventScroll: true });
+    }
+    appStore.clearImageModalBackground();
+    appStore.setReelModalBackground(route.fullPath);
+    // The history entry, not the scrolling URL, identifies this opening.
+    // Returning Forward to that entry restores its original queue and cursor.
+    await router.push({
+      ...imageRoute.value,
+      state: { reelSessionKey: createHomeReelSessionKey() }
+    });
+    return;
+  }
+
   const player = homePlayerElement.value;
   if (!player) {
     return;
   }
 
   if (player.paused) {
-    await syncHomeVideoPlayback();
+    if (streaming.source.value) await streaming.play();
+    else await syncHomeVideoPlayback();
     return;
   }
 
@@ -867,11 +1025,9 @@ function handleHomeVideoSurfaceKeydown(event: KeyboardEvent) {
   void handleHomeVideoSurfaceClick(new MouseEvent('click', { button: 0 }));
 }
 
-function handleHomeVideoFullscreenChange(event: Event) {
-  const nextFullscreen =
-    event instanceof CustomEvent && typeof event.detail === 'boolean'
-      ? event.detail
-      : homePlayerElement.value?.hasAttribute('data-fullscreen') === true;
+function handleHomeVideoFullscreenChange(event: MediaFullscreenChangeEvent) {
+  // Vidstack events extend Event, and data-fullscreen can still reflect the previous state.
+  const nextFullscreen = event.detail;
 
   isHomeVideoFullscreen.value = nextFullscreen;
 
@@ -886,20 +1042,6 @@ function handleHomeVideoFullscreenChange(event: Event) {
   void syncHomeVideoPlayback();
 }
 
-function handleHomeVideoVolumeChange() {
-  const player = homePlayerElement.value;
-  // Ignore volume-change events that fire before the player has fully initialized.
-  // Vidstack can emit these during its own setup with muted=false, which would
-  // overwrite the persisted muted preference read from localStorage.
-  if (!player || !homePlayerReady || homeVideoMuteSyncToken !== 0) {
-    return;
-  }
-
-  if (player.muted !== appStore.videoMuted) {
-    appStore.setVideoMuted(player.muted);
-  }
-}
-
 function bindHomePlayerEventListeners(player: MediaPlayerElement | null) {
   removeHomePlayerEventListeners?.();
   removeHomePlayerEventListeners = null;
@@ -909,13 +1051,9 @@ function bindHomePlayerEventListeners(player: MediaPlayerElement | null) {
   }
 
   const handleReady = () => {
-    homePlayerReady = true;
     syncHomeVideoAspectRatio(player);
     syncHomeVideoTimelineState(player);
-    void syncHomeVideoPlayback();
-  };
-  const handleVolume = () => {
-    handleHomeVideoVolumeChange();
+    if (!props.item.videoPlaybackUrl) void syncHomeVideoPlayback();
   };
   const handlePlay = () => {
     handleHomeVideoPlay();
@@ -935,7 +1073,6 @@ function bindHomePlayerEventListeners(player: MediaPlayerElement | null) {
 
   player.addEventListener('loaded-metadata', handleReady);
   player.addEventListener('can-play', handleReady);
-  player.addEventListener('volume-change', handleVolume);
   player.addEventListener('play', handlePlay);
   player.addEventListener('pause', handlePause);
   player.addEventListener('duration-change', handleDuration);
@@ -945,7 +1082,6 @@ function bindHomePlayerEventListeners(player: MediaPlayerElement | null) {
   removeHomePlayerEventListeners = () => {
     player.removeEventListener('loaded-metadata', handleReady);
     player.removeEventListener('can-play', handleReady);
-    player.removeEventListener('volume-change', handleVolume);
     player.removeEventListener('play', handlePlay);
     player.removeEventListener('pause', handlePause);
     player.removeEventListener('duration-change', handleDuration);
@@ -1013,6 +1149,7 @@ async function confirmDelete() {
   deleteError.value = null;
 
   try {
+    await foldersStore.ensureSummary(props.item.folderSlug);
     const deleted = deleteOriginalFromDisk.value ? await deleteImage(props.item.id) : await trashImage(props.item.id);
     feedStore.removeImage(deleted.id);
     likesStore.removeImage(deleted.id);
@@ -1022,7 +1159,7 @@ async function confirmDelete() {
     confirmDeleteOpen.value = false;
     deleteOriginalFromDisk.value = false;
   } catch (error) {
-    deleteError.value = error instanceof Error ? error.message : 'Unable to delete post';
+    deleteError.value = error instanceof Error ? error.message : t('post.view.deleteError');
   } finally {
     deleting.value = false;
   }
@@ -1073,7 +1210,6 @@ watch(homePlayerElement, (player) => {
   loadedHomeVideoAspectRatio.value = null;
   isHomeVideoPaused.value = false;
   homeVideoDurationMs.value = props.item.durationMs ?? 0;
-  homePlayerReady = false;
   homeVideoCurrentTimeMs.value = 0;
   bindHomePlayerEventListeners(player);
 });
@@ -1098,6 +1234,7 @@ watch(
 );
 
 onMounted(() => {
+  window.addEventListener('resize', updateViewportHeight);
   if (!isHomeVideoFullscreen.value) {
     startHomeVideoObserver();
   }
@@ -1105,6 +1242,9 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  window.removeEventListener('resize', updateViewportHeight);
+  mediaFrameResizeObserver?.disconnect();
+  mediaFrameResizeObserver = null;
   clearHomeImageTapResetTimer();
   stopHomeVideoObserver();
   isHomeVideoPaused.value = false;

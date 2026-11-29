@@ -1,4 +1,180 @@
 {
+  "streamingVideo": {
+    "loading": "Preparando el vídeo…",
+    "unavailable": "No se pudo reproducir este vídeo.",
+    "retry": "Reintentar reproducción",
+    "maintenance": {
+      "title": "Reproducción de video",
+      "streaming": "Streaming",
+      "previews": "Vistas previas guardadas",
+      "result": "Resultado del mantenimiento de video",
+      "checking": "Revisando los videos locales…",
+      "checkFailed": "No se pudo comprobar el estado del mantenimiento.",
+      "working": "El mantenimiento de video está en curso.",
+      "needsAttention": "Una tarea de mantenimiento de video requiere atención.",
+      "skipped": "La última operación omitió algunos videos.",
+      "videosPending": "Algunos videos locales siguen configurados para streaming.",
+      "noVideosPending": "No quedan videos por cambiar a vistas previas guardadas.",
+      "cleanupPending": "Hay videos o vistas previas guardadas para revisar.",
+      "noCleanupPending": "Todos los videos locales indexados usan streaming.",
+      "checkRemaining": "Comprobar vistas previas restantes",
+      "closeCheck": "Cerrar"
+    },
+    "reclamation": {
+      "recoveryTitle": "Recuperar la limpieza de vistas previas de video",
+      "action": "Cambiar a streaming y eliminar las vistas previas de vídeo",
+      "description": "Libera espacio eliminando copias generadas de los vídeos.",
+      "preserved": "Foldergram conserva los originales, las fotos, las miniaturas, la organización de la biblioteca y los datos de Immich.",
+      "playbackNote": "El inicio y la búsqueda pueden tardar más durante la conversión. Las nuevas importaciones siguen la opción VIDEO_DELIVERY_MODE.",
+      "confirmTitle": "¿Cambiar a streaming?",
+      "confirmAction": "Eliminar vistas previas",
+      "confirmPending": "Iniciando limpieza…",
+      "videosToSwitch": "Vídeos que cambiarán",
+      "previewsToRemove": "Vistas previas a eliminar",
+      "estimatedSavings": "Ahorro estimado",
+      "source": "Origen local",
+      "allSources": "Todos los orígenes locales",
+      "assess": "Evaluar vistas previas",
+      "scope": "Orígenes: {names}",
+      "noEligibleVideos": "No se encontraron vídeos ni vistas previas aptos en estos orígenes.",
+      "spaceFreed": "{bytes} liberados",
+      "completedChanges": "{files} vistas previas eliminadas · {videos} vídeos cambiados a streaming",
+      "dismissResult": "Cerrar el resultado de la limpieza",
+      "estimate": "Se revisaron {checked} vídeos. {videos} cambiarían a streaming. {files} vistas previas podrían liberar {bytes}.",
+      "result": "Se cambiaron {videos} vídeos. Se eliminaron {files} vistas previas y se liberaron {bytes}.",
+      "cancel": "Cancelar operación",
+      "resume": "Reanudar o reintentar",
+      "status": {
+        "assessing": "Evaluando vistas previas…",
+        "ready": "Evaluación lista",
+        "running": "Cambiando vídeos y eliminando vistas previas…",
+        "complete": "Operación completada",
+        "cancelled": "Operación cancelada",
+        "interrupted": "Operación interrumpida"
+      },
+      "reason": {
+        "originalUnavailable": "Original no disponible o modificado",
+        "unsupported": "Conversión no compatible",
+        "sharedPreview": "Otro elemento usa esta vista previa",
+        "unsafePreview": "Ruta de vista previa insegura",
+        "unreadablePreview": "Vista previa ilegible",
+        "inUse": "Vista previa en uso",
+        "busy": "Mantenimiento de la biblioteca en curso",
+        "removalFailed": "No se pudo eliminar la vista previa",
+        "changed": "El vídeo cambió después de la evaluación"
+      }
+    },
+    "generation": {
+      "title": "Cambiar los videos existentes a vistas previas guardadas",
+      "description": "Los videos nuevos usan vistas previas guardadas cuando las necesitan. {count} video existente sigue configurado para streaming. | Los videos nuevos usan vistas previas guardadas cuando las necesitan. {count} videos existentes siguen configurados para streaming.",
+      "assess": "Revisar videos",
+      "previewsToGenerate": "Vistas previas por generar",
+      "confirmTitle": "¿Cambiar a vistas previas guardadas?",
+      "confirmAction": "Generar vistas previas y cambiar",
+      "confirmNote": "Crear vistas previas requiere tiempo y espacio en disco. Los videos que las necesitan se siguen reproduciendo por streaming hasta que estén listas.",
+      "noEligibleVideos": "No hay videos que puedan cambiarse en estas fuentes.",
+      "assessing": "Revisando videos…",
+      "running": "Generando vistas previas y cambiando videos…",
+      "estimate": "Se revisaron {checked} videos. Cambiarían {videos} y {files} necesitan una vista previa.",
+      "result": "{videos} videos cambiados a vistas previas guardadas · {files} vistas previas generadas",
+      "dismissResult": "Cerrar el resultado de la generación de vistas previas",
+      "failed": "No se pudo generar la vista previa"
+    }
+  },
+  "displayPreferences": {
+    "appearance": {
+      "label": "Apariencia",
+      "description": "Elige un tema para este navegador. La opción predeterminada de la app sigue el tema establecido en Ajustes.",
+      "appDefault": "Predeterminado de la app"
+    },
+    "done": "Listo",
+    "title": "Preferencias de visualización",
+    "description": "Los cambios se aplican de inmediato y se guardan en este navegador.",
+    "suggestedFolders": {
+      "label": "Mostrar carpetas sugeridas en escritorio",
+      "description": "Muestra carpetas sugeridas junto a Inicio en pantallas anchas. Desactivar esta opción da más espacio al feed."
+    },
+    "fitTallMedia": {
+      "label": "Ajustar contenido vertical a la pantalla",
+      "description": "Reduce solo el contenido que supera la altura de la ventana de escritorio. Funciona con o sin carpetas sugeridas."
+    },
+    "saved": "Guardado en este navegador.",
+    "sessionOnly": "No se pudieron guardar algunas preferencias en este navegador. Los cambios sin guardar solo se aplican durante esta sesión."
+  },
+  "appearance": {
+  "title": "Apariencia",
+    "description": "Configura el tema predeterminado y el color de acento de esta instancia.",
+    "theme": "Apariencia predeterminada",
+    "instanceDefault": "Predeterminado de la instancia",
+  "system": "Sistema",
+  "light": "Claro",
+  "dark": "Oscuro",
+  "accent": "Color de acento",
+  "accentHelp": "Para botones, enlaces y elementos destacados.",
+  "blue": "Azul",
+  "purple": "Morado",
+  "green": "Verde",
+  "orange": "Naranja",
+  "rose": "Rosa",
+  "save": "Guardar apariencia",
+  "saving": "Guardando…",
+  "saved": "Apariencia guardada.",
+  "saveError": "No se pudo guardar la apariencia. Inténtalo de nuevo.",
+  "demoReadOnly": "Los ajustes de apariencia son de solo lectura en la demo pública. Usa Más → Preferencias de visualización para cambiar el tema de tu navegador."
+},
+  "sources": {
+    "title": "Fuentes",
+    "description": "Administra las carpetas locales y las bibliotecas de Immich que aparecen en Foldergram.",
+    "connect": "Conectar una fuente",
+    "connectImmich": "Conectar Immich",
+    "immichImageQuality": {
+      "label": "Calidad de imagen en Inicio",
+      "standard": "Estándar (predeterminada)",
+      "high": "Alta calidad",
+      "description": "La alta calidad carga vistas previas de fotos fijas en Inicio y usa miniaturas cuando es necesario. Las vistas previas consumen más ancho de banda y espacio de caché."
+    },
+    "syncNow": "Sincronizar ahora",
+    "edit": "Editar",
+    "local": {
+      "add": "Añadir carpeta local",
+      "type": "Carpeta local",
+      "name": "Nombre",
+      "path": "Ruta de la carpeta en el servidor",
+      "pathHelp": "Escribe la ruta absoluta de una carpeta del servidor de Foldergram. En Docker, usa la ruta dentro del contenedor.",
+      "discoveryHelp": "Foldergram indexa los archivos de las subcarpetas. Omite los archivos multimedia que estén directamente en la carpeta seleccionada.",
+      "readOnly": "Originales de solo lectura",
+      "readOnlyHelp": "Impide que Foldergram elimine permanentemente los archivos originales. Puedes organizar el contenido y enviar publicaciones a la papelera.",
+      "pathValid": "La ruta es accesible.",
+      "sampled": "Se comprobaron las primeras 1000 entradas.",
+      "ignored": "Archivos multimedia omitidos en la carpeta raíz: {count}.",
+      "validate": "Validar ruta",
+      "save": "Guardar cambios",
+      "saveSync": "Guardar y sincronizar",
+      "queued": "Sincronización en cola.",
+      "saved": "Cambios guardados.",
+      "disabled": "Desactivada",
+      "syncing": "Sincronizando",
+      "review": "Revisar carpeta vacía",
+      "unavailable": "No disponible",
+      "ready": "Conectada",
+      "error": "Requiere atención",
+      "pending": "Sin sincronizar",
+      "counts": "{assets} fotos y vídeos · {folders} carpetas",
+      "progress": "Sincronizando… {progress} %",
+      "noMedia": "No se encontraron archivos multimedia. Coloca fotos o vídeos en una subcarpeta y vuelve a sincronizar.",
+      "confirmEmpty": "Confirmar carpeta vacía",
+      "changeTitle": "Actualizar fuente local",
+      "emptyMessage": "¿Has vaciado esta carpeta intencionadamente? La sincronización quitará del índice los elementos que falten.",
+      "disableMessage": "¿Desactivar esta fuente? Se ocultarán el contenido y los enlaces compartidos hasta que vuelvas a activarla. Se mantendrán los elementos guardados y la caché.",
+      "removeMessage": "¿Eliminar esta fuente? Foldergram quitará su índice, caché, Me gusta, vínculos a colecciones y enlaces compartidos. Los archivos originales permanecerán en el disco.",
+      "unavailableTitle": "Fuente local no disponible",
+      "unavailableMessage": "Comprueba la unidad o el punto de montaje. Las miniaturas y vistas previas ya generadas siguen disponibles."
+    },
+    "unavailableTitle": "Immich no está disponible",
+    "unavailableMessage": "No se puede conectar con tu servidor de Immich. Comprueba que esté en funcionamiento e inténtalo de nuevo.",
+    "reconnecting": "Reconectando automáticamente",
+    "checking": "Comprobando…"
+  },
   "common": {
     "cancel": "Cancelar",
     "close": "Cerrar",
@@ -21,7 +197,12 @@
       "itemCountOther": "{count} elementos",
       "latestDate": "Último {date}",
       "noRecentActivity": "Sin actividad reciente"
-    }
+    },
+    "libraryUnavailableTitle": "Almacenamiento de la biblioteca no disponible",
+    "libraryUnavailableReason": "El almacenamiento configurado de la biblioteca no está disponible.",
+    "loadingContinues": "La carga continúa automáticamente cuando llegas al final.",
+    "deleting": "Eliminando...",
+    "loadingLabel": "Cargando {label}…"
   },
   "app": {
     "authLoading": {
@@ -68,9 +249,6 @@
     "trash": "Papelera",
     "settings": "Ajustes",
     "unlockAdmin": "Desbloquear admin",
-    "switchAppearance": "Cambiar apariencia",
-    "switchToDarkMode": "Cambiar al modo oscuro",
-    "switchToLightMode": "Cambiar al modo claro",
     "signOut": "Cerrar sesión",
     "returnToPublicView": "Volver a la vista pública",
     "foldersSpotlight": "Carpetas destacadas",
@@ -91,6 +269,10 @@
       "general": {
         "label": "Ajustes generales",
         "description": "Modo de stories, carpetas excluidas y valores del feed"
+      },
+      "sources": {
+        "label": "Fuentes",
+        "description": "Configura y administra las carpetas locales y la integración con Immich."
       },
       "places": {
         "label": "Lugares",
@@ -186,7 +368,8 @@
         "options": {
           "en": "Inglés",
           "es": "Español",
-          "zh": "Chino"
+          "zh": "Chino",
+          "de": "Alemán"
         }
       },
       "homeFeed": {
@@ -273,9 +456,9 @@
         "disabledDescription": "El modo carrusel está activo. Cada hijo directo de AppFolder/carousels se convierte en una publicación."
       },
       "allowDownloads": {
-        "label": "Permitir descargar archivos originales",
+        "label": "Mostrar botones de descarga",
         "toggleLabel": "Alternar botones de descarga",
-        "description": "Cuando está desactivado, los botones de descarga se ocultan para que los visitantes no puedan descargar las imágenes o videos originales. Útil para galerías públicas o compartidas donde quieres navegación sin copiar el contenido."
+        "description": "Mostrar botones para descargar imágenes y vídeos originales. Ocultar estos botones no bloquea el acceso a los archivos originales ni impide copiar el contenido multimedia."
       },
       "excludedFolders": {
         "label": "Carpetas de origen excluidas",
@@ -327,6 +510,7 @@
         "reelsSaved": "Reels ahora se abre con {label}.",
         "folderOrderSaved": "Las carpetas de la app ahora se abren con {label}.",
         "nestedFolderTitleSaved": "Las carpetas anidadas de la app ahora usan {label}.",
+        "allowDownloadsSaved": "Se guardó la visibilidad de los botones de descarga.",
         "parts": {
           "appLanguage": "idioma de la app",
           "excludedFolders": "carpetas excluidas",
@@ -342,23 +526,36 @@
       "errors": {
         "validateExcludedFolders": "No se pudieron validar las reglas de carpetas excluidas.",
         "update": "No se pudieron actualizar los ajustes generales.",
-        "partialUpdate": "Se guardaron algunos ajustes ({parts}), pero la actualización no terminó: {message}"
+        "partialUpdate": "Se guardaron algunos ajustes ({parts}), pero la actualización no terminó: {message}",
+        "excludedFoldersEmpty": "Las reglas de carpetas excluidas no pueden estar vacías."
       }
     },
     "library": {
       "legacyMigration": {
         "title": "Migración heredada de derivados pendiente",
-        "messageOne": "{count} registro de medio indexado aún usa las antiguas rutas reflejadas de miniaturas y vistas previas. Ejecuta Escanear biblioteca para moverlo al almacenamiento por clave de recurso.",
-        "messageOther": "{count} registros de medios indexados aún usan las antiguas rutas reflejadas de miniaturas y vistas previas. Ejecuta Escanear biblioteca para moverlos al almacenamiento por clave de recurso."
+        "messageOne": "{count} registro de medio indexado aún usa las antiguas rutas reflejadas de miniaturas y vistas previas. Ejecuta un escaneo para moverlo al almacenamiento por clave de recurso.",
+        "messageOther": "{count} registros de medios indexados aún usan las antiguas rutas reflejadas de miniaturas y vistas previas. Ejecuta un escaneo para moverlos al almacenamiento por clave de recurso."
       },
       "carouselReconciliation": {
         "title": "Actualización de carpetas de carrusel pendiente",
-        "scanDescription": "El modo guardado de las carpetas de carrusel aún no se ha aplicado al índice. Ejecuta Escanear biblioteca para actualizar las carpetas y publicaciones.",
+        "scanDescription": "El modo guardado de las carpetas de carrusel aún no se ha aplicado al índice. Ejecuta un escaneo para actualizar las carpetas y publicaciones.",
         "rebuildDescription": "El modo guardado de las carpetas de carrusel aún no se ha aplicado al índice. Usa Reconstruir índice de la biblioteca abajo para aplicarlo a la ubicación actual de la galería."
+      },
+      "heicImport": {
+        "label": "Importar fotos HEIC/HEIF",
+        "experimental": "Experimental",
+        "description": "Incluye fotos HEIC/HEIF compatibles de fuentes locales. Ejecuta un escaneo después de activar esta opción.",
+        "managed": "Gestionado por el entorno.",
+        "loading": "Cargando la configuración de importación HEIC…",
+        "saving": "Guardando la configuración de importación HEIC…",
+        "saved": "Se guardó la configuración de importación HEIC.",
+        "busy": "Espera a que termine el escaneo o la reconstrucción en curso.",
+        "loadError": "No se pudo cargar la configuración de importación HEIC.",
+        "saveError": "No se pudo guardar la configuración de importación HEIC."
       },
       "scanCard": {
         "title": "Escanear biblioteca",
-        "description": "Ejecuta un escaneo después de añadir carpetas o cuando quieras refrescar los medios indexados."
+        "description": "Busca adiciones, actualizaciones y eliminaciones. Elige reparar derivados para comprobar también los medios generados de los archivos sin cambios."
       },
       "statusLabel": {
         "storageUnavailable": "Almacenamiento no disponible",
@@ -368,16 +565,19 @@
       },
       "scanButton": {
         "active": "Escaneando biblioteca...",
-        "idle": "Ejecutar escaneo de la biblioteca"
+        "changes": "Buscar cambios",
+        "repair": "Escanear y reparar derivados"
       },
       "scanActionNote": {
         "loading": "Cargando el estado actual de la biblioteca...",
         "rebuildRequired": "Reconstruye primero el índice de la biblioteca porque cambió la ubicación de la galería.",
-        "otherTaskActive": "Hay otra tarea de biblioteca en ejecución. El progreso en vivo aparece en la barra de estado fija.",
-        "progress": "El progreso en vivo aparece en la barra de estado fija.",
-        "legacyMigration": "Ejecuta Escanear biblioteca para mover miniaturas y vistas previas reflejadas heredadas al diseño de almacenamiento con claves de recursos.",
-        "carouselReconciliation": "Ejecuta Escanear biblioteca para aplicar el modo guardado de las carpetas de carrusel a las carpetas y publicaciones indexadas.",
-        "idle": "Los escaneos comprueban medios añadidos, actualizados o faltantes."
+        "otherTaskActive": "Hay otra tarea de biblioteca en ejecución. El progreso en directo aparece en la tarjeta Escanear biblioteca.",
+        "progress": "El progreso en directo aparece en la tarjeta Escanear biblioteca.",
+        "progressChanges": "Buscando cambios en la galería. El progreso en directo aparece en la tarjeta Escanear biblioteca.",
+        "progressRepair": "Buscando cambios y reparando derivados. El progreso en directo aparece en la tarjeta Escanear biblioteca.",
+        "legacyMigration": "Ejecuta un escaneo para mover miniaturas y vistas previas reflejadas heredadas al diseño de almacenamiento con claves de recursos.",
+        "carouselReconciliation": "Ejecuta un escaneo para aplicar el modo guardado de las carpetas de carrusel a las carpetas y publicaciones indexadas.",
+        "idle": "Ambas acciones detectan cambios en la galería. Reparar también comprueba los medios generados de los archivos sin cambios."
       },
       "thumbnailCard": {
         "title": "Regenerar miniaturas",
@@ -390,7 +590,7 @@
       "thumbnailActionNote": {
         "loading": "Cargando el estado actual de la biblioteca...",
         "rebuildRequired": "No disponible hasta que se reconstruya el índice de la biblioteca para la nueva ubicación de la galería.",
-        "progress": "El progreso en vivo aparece en la barra de estado fija.",
+        "progress": "El progreso en directo aparece en la tarjeta Escanear biblioteca.",
         "rebuildActive": "Espera a que termine la reconstrucción completa primero.",
         "scanActive": "Espera a que termine el escaneo actual primero.",
         "legacyMigration": "Esto conserva las rutas actuales de las miniaturas y no migra los derivados reflejados heredados. Ejecuta Escanear biblioteca para moverlos al almacenamiento con claves de recursos.",
@@ -410,11 +610,12 @@
       },
       "rebuildActionNote": {
         "loading": "Cargando el estado actual de la biblioteca...",
-        "progress": "El progreso en vivo aparece en la barra de estado fija.",
+        "progress": "El progreso en directo aparece en la tarjeta Escanear biblioteca.",
         "thumbnailActive": "Espera a que termine primero la regeneración de miniaturas.",
         "scanActive": "Espera a que termine el escaneo actual primero.",
         "rebuildRequired": "Recomendado porque cambió la ubicación de la galería.",
-        "idle": "Usa esto para restablecer el índice y reutilizar derivados coincidentes del índice anterior de la biblioteca."
+        "idle": "Usa esto para restablecer el índice y reutilizar derivados coincidentes del índice anterior de la biblioteca.",
+        "legacyMigration": "Esto conserva las rutas actuales de las miniaturas y no migra los derivados reflejados heredados. Ejecuta un escaneo para moverlos al almacenamiento con claves de recursos."
       },
       "dialogs": {
         "rebuildTitle": "¿Reconstruir el índice actual de la biblioteca?",
@@ -433,6 +634,12 @@
       }
     },
     "notices": {
+      "deletionRecovery": {
+        "eyebrow": "Advertencia de recuperación de eliminación",
+        "title": "{count} eliminación permanente necesita atención",
+        "description": "Foldergram no pudo finalizar ni revertir la operación de forma segura. Los archivos en cuarentena y el diario no se modificaron. El servidor y la biblioteca siguen disponibles.",
+        "postLabel": "Publicación {postId}"
+      },
       "scanWarning": {
         "eyebrow": "Aviso de escaneo",
         "title": "El escaneo terminó con {count} aviso estructural",
@@ -621,6 +828,40 @@
       "openFolder": "Abrir",
       "openSourceText": "Foldergram es de código abierto.",
       "viewOnGitHub": "Ver en GitHub"
+    },
+    "rebuildNotice": {
+      "title": "La ubicación de la biblioteca cambió",
+      "description": "Es posible que el índice actual aún contenga carpetas y medios en caché de una ubicación anterior de la galería. Revisa los pasos de reconstrucción para restablecer el índice, reutilizar las miniaturas y vistas previas que coincidan y generar solo los derivados que falten para la biblioteca actual.",
+      "review": "Revisar reconstrucción",
+      "adminRequired": "Una sesión de administrador debe reconstruir la biblioteca."
+    },
+    "initialScan": {
+      "eyebrow": "Escaneo inicial en curso",
+      "title": "Indexando tu biblioteca",
+      "preparing": "Preparando el estado del escaneo..."
+    },
+    "feed": {
+      "loadErrorTitle": "No se pudo cargar el feed",
+      "emptyTitle": "Aún no hay publicaciones indexadas",
+      "emptyDescription": "Agrega carpetas dentro de la raíz de la galería y el feed se llenará después del próximo escaneo.",
+      "retryStory": "Reintentar historia",
+      "indexedSummary": "{posts} publicaciones, {videos} videos en {folders} carpetas"
+    },
+    "setup": {
+      "eyebrowGalleryRoot": "Raíz de la galería",
+      "eyebrowGetStarted": "Primeros pasos",
+      "titleIgnored": "Se están ignorando archivos en la raíz de la galería",
+      "titleEmpty": "Aún no se encontraron carpetas",
+      "descriptionIgnoredOne": "Se está ignorando {count} archivo compatible en la raíz de la galería. Muévelo a una carpeta dentro de la raíz de la galería, como example-album, para crear carpetas de la app. Los archivos colocados directamente en la raíz de la galería se ignoran.",
+      "descriptionIgnoredOther": "Se están ignorando {count} archivos compatibles en la raíz de la galería. Muévelos a una carpeta dentro de la raíz de la galería, como example-album, para crear carpetas de la app. Los archivos colocados directamente en la raíz de la galería se ignoran.",
+      "descriptionEmpty": "Crea una carpeta dentro de la raíz de la galería, como example-album, y coloca fotos o videos en ella para crear tu primera carpeta de la app. Los archivos colocados directamente en la raíz de la galería se ignoran.",
+      "scanning": "Escaneando biblioteca...",
+      "runScan": "Escanear biblioteca",
+      "noteRebuild": "Primero reconstruye el índice de la biblioteca porque cambió la ubicación de la galería.",
+      "noteAdmin": "Una sesión de administrador debe ejecutar el próximo escaneo antes de que aparezcan aquí carpetas nuevas o medios movidos.",
+      "noteScanning": "Escaneando la galería ahora; el feed de Inicio se actualizará al terminar.",
+      "noteIdle": "Ejecuta un escaneo después de agregar carpetas o mover archivos para que la biblioteca pueda indexarlos.",
+      "scanError": "No se pudo iniciar un escaneo de la biblioteca."
     }
   },
   "likes": {
@@ -806,6 +1047,17 @@
       "posts": "Publicaciones",
       "reels": "Reels",
       "sections": "Secciones de carpeta"
+    },
+    "view": {
+      "rebuilding": "Reconstruyendo el índice de la biblioteca. El contenido de la carpeta volverá en cuanto el escaneo llegue a ella.",
+      "loadErrorTitle": "No se pudo cargar la carpeta",
+      "retryStories": "Reintentar historias",
+      "emptyReelsTitle": "No hay reels en esta carpeta",
+      "emptyPostsTitle": "No hay publicaciones en esta carpeta",
+      "emptyReelsDescription": "Coloca videos compatibles en esta carpeta y vuelve a escanear para verlos en la pestaña de reels.",
+      "emptyPostsDescription": "Coloca fotos o videos compatibles en esta carpeta y vuelve a escanear para verlos aquí.",
+      "noDirectPostsTitle": "No hay publicaciones directas en esta carpeta de la app",
+      "noDirectPostsDescription": "Esta carpeta de origen ya no tiene fotos ni videos directos. Explora la biblioteca para continuar."
     }
   },
   "share": {
@@ -823,7 +1075,10 @@
     "errorTitle": "No se pudo abrir la carpeta compartida",
     "errorDescription": "No se pudo cargar esta carpeta compartida.",
     "backToFolder": "Volver a la carpeta compartida",
-    "postErrorTitle": "No se pudo cargar la publicación compartida"
+    "postErrorTitle": "No se pudo cargar la publicación compartida",
+    "emptyTitle": "No hay publicaciones en esta carpeta compartida",
+    "emptyDescription": "Este enlace de carpeta es válido, pero ahora mismo no hay publicaciones visibles.",
+    "fallbackTitle": "Carpeta compartida"
   },
   "reels": {
     "view": {
@@ -835,7 +1090,9 @@
       "emptyDescription": "Agrega videos indexados a tu biblioteca y aparecerán aquí después del próximo escaneo.",
       "navigationAria": "Navegación de reels",
       "previous": "Reel anterior",
-      "next": "Siguiente reel"
+      "next": "Siguiente reel",
+      "feedAria": "Feed de reels",
+      "loadingMore": "Cargando más reels..."
     },
     "rail": {
       "hideDetails": "Ocultar detalles del reel",
@@ -914,7 +1171,8 @@
       "setAsCover": "Establecer como portada de la carpeta",
       "downloadOriginalFile": "Descargar archivo original",
       "openOriginalFile": "Abrir archivo original",
-      "deletePost": "Eliminar publicación"
+      "deletePost": "Eliminar publicación",
+      "setCoverError": "No se pudo establecer la portada"
     },
     "feedCard": {
       "openStories": "Abrir historias de {name}",
@@ -932,6 +1190,11 @@
         "deleteOriginalDescription": "Déjalo desmarcado para mover la publicación a la Papelera mientras conservas el archivo fuente en el disco.",
         "deleteOriginalWarning": "Esto eliminará permanentemente del disco el archivo original, la miniatura y la vista previa. Esta acción no se puede deshacer."
       }
+    },
+    "view": {
+      "loadErrorTitle": "No se pudo cargar la publicación",
+      "loading": "Cargando publicación...",
+      "deleteError": "No se pudo eliminar la publicación"
     }
   },
   "collections": {
@@ -1175,6 +1438,137 @@
     "emptyTitle": "Todavía no hay nada para explorar",
     "emptyDescription": "Indexa algunas carpetas y esta página empezará a mostrar publicaciones aquí.",
     "folderPostsOne": "{count} publicación",
-    "folderPostsOther": "{count} publicaciones"
+    "folderPostsOther": "{count} publicaciones",
+    "gridAria": "Explorar publicaciones"
+  },
+  "media": {
+    "seekVideo": "Buscar en el video",
+    "enableSound": "Activar sonido",
+    "muteSound": "Silenciar",
+    "resumePlayback": "Reanudar reproducción",
+    "pausePlayback": "Pausar reproducción",
+    "closeViewer": "Cerrar visor"
+  },
+  "scanActivity": {
+    "state": {
+      "queued": "Escaneo en cola",
+      "pausing": "Pausando escaneo…",
+      "paused": "Escaneo en pausa",
+      "cancelling": "Cancelando escaneo…"
+    },
+    "controls": {
+      "pause": "Pausar",
+      "resume": "Reanudar",
+      "cancel": "Cancelar escaneo",
+      "keepsWork": "Se conservará el trabajo completado.",
+      "error": "El escaneo cambió o no se pudo enviar la solicitud. Comprueba el estado e inténtalo de nuevo.",
+      "unavailable": "Esta etapa no se puede pausar ni cancelar."
+    },
+    "title": "Actividad de la biblioteca",
+    "showDetails": "Mostrar actividad de la biblioteca",
+    "runningDetails": "Escaneo de la biblioteca en curso. Ver detalles",
+    "syncDetails": "Sincronización de fuentes en curso. Ver detalles",
+    "attentionDetails": "El escaneo de la biblioteca requiere atención. Ver detalles",
+    "unavailableDetails": "Estado del escaneo no disponible. Ver detalles",
+    "unavailable": "Estado no disponible",
+    "synchronizing": "Sincronizando fuentes",
+    "openSettings": "Abrir ajustes",
+    "openSources": "Abrir fuentes",
+    "openLibrary": "Abrir biblioteca",
+    "openIssue": "Ver el resultado del escaneo en Estado",
+    "openStatus": "Ver el último escaneo en Estado",
+    "acknowledge": "Marcar como revisado",
+    "acknowledgeError": "No se pudo guardar la confirmación. Inténtalo de nuevo.",
+    "acknowledgeResults": "Marcar {count} resultados como revisados",
+    "earlierIssue": "Un escaneo anterior requiere atención",
+    "similarResults": "{count} escaneos notificaron este problema.",
+    "details": "Detalles",
+    "completed": "Escaneo completado.",
+    "completedWithErrors": "Escaneo completado con errores.",
+    "failed": "No se pudo completar el escaneo.",
+    "cancelled": "Escaneo cancelado. Se conservó el trabajo completado."
+  },
+  "scanProgress": {
+    "titles": {
+      "rebuild": "Reconstruyendo biblioteca",
+      "thumbnails": "Regenerando miniaturas",
+      "scan": "Escaneando biblioteca"
+    },
+    "phases": {
+      "idle": "Inactivo",
+      "migration": "Migración",
+      "derivatives": "Derivados",
+      "discovery": "Detección"
+    },
+    "summary": {
+      "migration": "Actualizando miniaturas y vistas previas heredadas antes de empezar a indexar.",
+      "derivativesThumbnails": "Generando miniaturas del feed, miniaturas de perfil y pósteres de video.",
+      "derivativesRebuild": "Generando las miniaturas y vistas previas que falten para la biblioteca reconstruida.",
+      "derivatives": "Generando miniaturas y vistas previas para los cambios en cola.",
+      "discoveryThumbnails": "Cargando los medios indexados antes de regenerar las miniaturas.",
+      "discoveryRebuild": "Detectando carpetas y medios para la raíz actual de la galería.",
+      "discovery": "Detectando carpetas y medios..."
+    },
+    "operations": {
+      "checking_derivatives": "Comprobando derivados",
+      "backfilling_asset_key": "Completando clave de recurso",
+      "moving_thumbnail": "Moviendo miniatura",
+      "moving_preview": "Moviendo vista previa",
+      "repairing_thumbnail": "Reparando miniatura",
+      "repairing_preview": "Reparando vista previa",
+      "regenerating_derivatives": "Regenerando derivados",
+      "discovering_media": "Detectando carpetas y medios",
+      "generating_thumbnail": "Generando miniatura",
+      "generating_preview": "Generando vista previa",
+      "generating_thumbnail_and_preview": "Generando miniatura y vista previa"
+    },
+    "metrics": {
+      "assetsChecked": "{value} recursos comprobados",
+      "moved": "{count} movidos",
+      "repaired": "{count} reparados",
+      "missing": "{count} faltantes",
+      "jobsComplete": "{value} tareas completadas",
+      "thumbnails": "{count} miniaturas",
+      "previews": "{count} vistas previas",
+      "foldersProcessed": "{value} carpetas procesadas",
+      "postsIndexed": "{value} publicaciones indexadas"
+    },
+    "stats": {
+      "folders": "Carpetas",
+      "posts": "Publicaciones",
+      "thumbnails": "Miniaturas",
+      "previews": "Vistas previas",
+      "assetsChecked": "Recursos comprobados",
+      "filesMoved": "Archivos movidos",
+      "filesRepaired": "Archivos reparados",
+      "missingFiles": "Archivos faltantes",
+      "jobsComplete": "Tareas completadas",
+      "queuedJobs": "Tareas en cola",
+      "foldersFound": "Carpetas encontradas",
+      "foldersProcessed": "Carpetas procesadas",
+      "postsFound": "Publicaciones encontradas",
+      "postsIndexed": "Publicaciones indexadas"
+    }
+  },
+  "errors": {
+    "loadAppStats": "No se pudieron cargar las estadísticas de la app",
+    "scanStatusConnectionLost": "Se perdió la conexión al actualizar el estado del escaneo.",
+    "sessionEnded": "Tu sesión terminó. Inicia sesión de nuevo.",
+    "loadAccessStatus": "No se pudo cargar el estado de la protección de acceso.",
+    "updateSavedPost": "No se pudo actualizar la publicación guardada",
+    "collectionNameExists": "Ya existe una colección con ese nombre.",
+    "collectionNotFound": "No se encontró la colección.",
+    "defaultCollectionManaged": "La pertenencia a la colección predeterminada se gestiona con el botón de guardar.",
+    "loadCollection": "No se pudo cargar la colección",
+    "loadFeed": "No se pudo cargar el feed",
+    "loadFolderStories": "No se pudieron cargar las historias de la carpeta",
+    "loadStoryCapsule": "No se pudo cargar esta historia",
+    "loadFolder": "No se pudo cargar la carpeta",
+    "loadFolderSharing": "No se pudo cargar el uso compartido de la carpeta",
+    "loadHomeRail": "No se pudo cargar la barra de inicio",
+    "loadFeedCapsule": "No se pudo cargar esta selección",
+    "unlockFolderShare": "No se pudo desbloquear esta carpeta compartida.",
+    "loadSharedPost": "No se pudo cargar esta publicación compartida.",
+    "loadPost": "No se pudo cargar la publicación"
   }
 }

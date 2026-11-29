@@ -1,15 +1,19 @@
-import type { Stats } from 'node:fs';
+import type { Dirent, Stats } from 'node:fs';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import { performance } from 'node:perf_hooks';
 import path from 'node:path';
 
 import pLimit from 'p-limit';
+import { getHeicImportSetting } from './heic/import-setting.js';
+import { heicScanSource, indexedHeicSource } from './heic/indexed-source.js';
+import { derivativeWorkLimit, HeicError } from './heic/service.js';
 
 import {
   AVIF_METADATA_REPAIR_VERSION_SETTING_KEY,
   CAROUSELS_APPLIED_MODE_SETTING_KEY,
   EXCLUDED_FOLDERS_SETTING_KEY,
+  HEIC_CONTENT_REPAIR_VERSION_SETTING_KEY,
   LAST_SUCCESSFUL_GALLERY_ROOT_SETTING_KEY,
   LIBRARY_REBUILD_REQUIRED_SETTING_KEY,
   PREVIOUS_GALLERY_ROOT_SETTING_KEY,
@@ -17,16 +21,22 @@ import {
   TREAT_CAROUSELS_AS_FOLDERS_SETTING_KEY
 } from '../constants/app-setting-keys.js';
 import { appConfig } from '../config/env.js';
+import { databaseManager } from '../db/database.js';
+import {
+  bindPrimaryRoot, checkLocalSourceDirectory, getLocalSource, listLocalSources, LocalPathError,
+  primaryLocalSource, resolveLocalPath, validateLocalPath, type LocalSource
+} from '../sources/local-source.js';
 import {
   appSettingsRepository,
   folderRepository,
   folderScanStateRepository,
   imageRepository,
+  listFolderIdsRequiringSharedPreviews,
   maintenanceRepository,
   postRepository,
   scanRunRepository
 } from '../db/repositories.js';
-import { generateDerivatives, generateThumbnailDerivative, readMediaMetadata } from './derivative-service.js';
+import { generateDerivatives, generateThumbnailDerivative, readMediaMetadata, type MediaMetadata } from './derivative-service.js';
 import {
   derivativeMigrationService,
   type DerivativeMigrationOperation,
@@ -38,7 +48,9 @@ import {
   maintenanceOperationLock,
   PERMANENT_DELETION_QUARANTINE_DIRECTORY_NAME
 } from './maintenance-operation-lock.js';
+import { LocalScanOperation, ScanCancelledError, ScanControlError, type ScanControl } from './scan-operation.js';
 import { log } from './log-service.js';
+import { permanentDeletionService } from './permanent-deletion-service.js';
 import { placeResolutionService } from './place-service.js';
 import { storageService } from './storage-service.js';
 import {
@@ -46,19 +58,27 @@ import {
   getMediaTypeFromExtension,
   getMimeTypeFromExtension,
   getStableSortTimestamp,
+  hasHeicContent,
+  HEIC_CONTENT_CHECK_EXTENSIONS,
+  isHeicFile,
+  isHeicImage,
+  isHeicMimeType,
   isSupportedMediaFile
 } from '../utils/image-utils.js';
 import { generateAssetKey, getPreviewPathForAssetKey, getThumbnailPathForAssetKey } from '../utils/derivative-paths.js';
 import { resolveTakenAt, serializeImageExifData } from '../utils/exif-utils.js';
 import { resolveOriginalPath } from '../utils/media-paths.js';
+import { hasAncestorExclusionMarker, hasExclusionMarker } from '../utils/exclusion-marker.js';
 import {
   getFolderDisplayInfo,
   getRelativeGalleryPath,
   matchesRelativeRoot,
   getSourceFolderPathFromRelativePath,
   isHiddenPath,
-  normalizePath
+  normalizePath,
+  safeJoin
 } from '../utils/path-utils.js';
+import { readCompanionMetadata, isSupportedMetadataExtension } from '../utils/metadata-file.js';
 import {
   getEffectiveExcludedFolderRules,
   matchesExcludedFolder,
@@ -86,7 +106,8 @@ import {
   type IndexedFileStatus
 } from '../utils/scan-utils.js';
 import { resolveUniqueSlug, slugifyFolderPath } from '../utils/slug.js';
-import type { FolderRecord, FolderRole, FolderScanStateRecord, ImageRecord, ScanRunRecord } from '../types/models.js';
+import { resolveVideoPlaybackSource, type VideoPlaybackSource } from '../utils/video-playback-policy.js';
+import type { FolderRecord, FolderRole, FolderScanStateRecord, ImageRecord, PostRecord, ScanRunRecord } from '../types/models.js';
 
 interface ScanSummary {
   status: string;
@@ -100,12 +121,22 @@ interface ScanSummary {
 }
 
 interface DerivativeJob {
+  sourceId?: number;
+  inspectedHeicMetadata?: MediaMetadata;
+  /** HEIC by extension or by content; unset means decide by extension. */
+  heic?: boolean;
   absolutePath: string;
   relativePath: string;
+  folderId: number;
   thumbnailPath: string;
   previewPath?: string;
   force: boolean;
   kind: 'all' | 'thumbnail';
+  videoPlaybackSource?: VideoPlaybackSource | null;
+}
+
+function isHeicJob(job: DerivativeJob): boolean {
+  return job.heic ?? isHeicFile(job.relativePath);
 }
 
 interface ProcessedFileSummary {
@@ -119,6 +150,8 @@ interface IndexedFileCandidate {
   absolutePath: string;
   relativePath: string;
   stats: Stats;
+  metadataFilePath?: string;
+  metadataStats?: Stats;
 }
 
 interface SourceFolderCandidate {
@@ -154,6 +187,7 @@ interface IndexedFolderScanOptions {
   storyOwnerFolderId?: number | null;
   carouselOwnerFolderId?: number | null;
   folderHadErrors?: boolean;
+  extraMetadataEntries?: Array<{ relativePath: string; fileSize: number; mtimeMs: number }>;
 }
 
 interface ReservedCarouselScanResult {
@@ -161,9 +195,44 @@ interface ReservedCarouselScanResult {
   results: SourceFolderScanResult[];
 }
 
+interface PendingCarouselPost {
+  folderId: number;
+  sourcePath: string;
+  metadataFilePath?: string;
+  images: Array<Pick<ImageRecord, 'id' | 'place_id' | 'taken_at' | 'taken_at_source' | 'sort_timestamp' | 'caption'>>;
+}
+
+interface CarouselDiscovery {
+  posts: PendingCarouselPost[];
+  scopes: Array<{ folderId: number; rootPath: string; activePaths: string[] }>;
+}
+
+interface CarouselReconciliationResult {
+  preservedPaths: string[];
+  deferredPostOwners: Map<number, number>;
+}
+
+class ScanDirectoryReadError extends Error {
+  readonly code?: string;
+
+  constructor(readonly directoryPath: string, cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.code = (cause as NodeJS.ErrnoException | null)?.code;
+  }
+}
+
+type UnreadableFolderHandler = (relativePath: string, error: ScanDirectoryReadError) => Promise<void>;
+
+class SourcePathAccessError extends Error {
+  constructor(targetPath: string, cause: unknown) {
+    super(`Cannot inspect indexed source ${targetPath}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+  }
+}
+
 interface IndexedFileReference {
   absolutePath: string;
   relativePath: string;
+  metadataFilePath?: string;
 }
 
 interface StatIndexedFilesResult {
@@ -188,12 +257,19 @@ interface SourceFolderScanResult {
 }
 
 interface ImageProcessingContext {
+  source: LocalSource;
+  heicImportEnabled: boolean;
+  root: string;
+  removals: Map<number, string[]>;
+  intentionalExclusion?: boolean;
   galleryRootChanged: boolean;
   hasStoredGalleryRoot: boolean;
   avifMetadataRepairPending: boolean;
+  heicContentRepairPending: boolean;
   moveReconciliationEnabled: boolean;
   claimedMoveImageIds: Set<number>;
   rebuildDerivativeReuseIndex?: RebuildDerivativeReuseIndex;
+  carouselSourceIndex?: Map<string, ReturnType<typeof postRepository.listCarouselSourceImages>>;
 }
 
 interface RebuildDerivativeReuseIndex {
@@ -263,14 +339,23 @@ export interface ScanProgressSnapshot {
   currentPhaseMessage: string | null;
   currentFolder: string | null;
   lastCompletedScan: ScanRunRecord | null;
+  operation?: LocalScanOperation['snapshot'];
 }
 
 const discoveryLimit = pLimit(appConfig.scanDiscoveryConcurrency);
-const derivativeLimit = pLimit(appConfig.scanDerivativeConcurrency);
+function isDiscoverableMediaFile(
+  relativePath: string,
+  context: Pick<ImageProcessingContext, 'source' | 'heicImportEnabled' | 'rebuildDerivativeReuseIndex'>
+): boolean {
+  // Discover disabled HEIC files so existing photos can still be reconciled
+  // after a move. processImageFile rejects truly new imports.
+  return isSupportedMediaFile(relativePath, context.heicImportEnabled) || isHeicFile(relativePath);
+}
 const HEARTBEAT_INTERVAL_MS = 5000;
 const DERIVATIVE_CACHE_KEEP_FILE = '.gitkeep';
 const ROOT_DISCOVERY_LABEL = '(root)';
 const CURRENT_AVIF_METADATA_REPAIR_VERSION = '1';
+const CURRENT_HEIC_CONTENT_REPAIR_VERSION = '1';
 const MAX_SCAN_ERROR_TEXT_LENGTH = 8000;
 const MAX_SCAN_ERROR_LINE_LENGTH = 2000;
 export const LIBRARY_REBUILD_REQUIRED_MESSAGE =
@@ -429,7 +514,8 @@ class ScanErrorCollector {
   constructor(
     private readonly runId: number,
     private readonly reason: string,
-    private readonly issueType: 'error' | 'warning' = 'error'
+    private readonly issueType: 'error' | 'warning' = 'error',
+    private readonly root = appConfig.galleryRoot
   ) {
     this.reportPath = path.join(
       appConfig.scanErrorReportDir,
@@ -531,7 +617,7 @@ class ScanErrorCollector {
         `Generated at: ${new Date().toISOString()}`,
         `Run ID: ${this.runId}`,
         `Reason: ${this.reason}`,
-        `Gallery root: ${normalizePath(appConfig.galleryRoot)}`,
+        `Gallery root: ${normalizePath(this.root)}`,
         '',
         'Errors:',
         ''
@@ -578,15 +664,140 @@ class ScannerService {
   private activeOrQueuedJobs = 0;
   private progress = createIdleProgress(scanRunRepository.latestCompleted() ?? null);
   private heartbeatTimer: NodeJS.Timeout | null = null;
+  private pendingSources = new Map<number, Promise<ScanRunRecord | undefined>>();
+  private runningSourceId: number | null = null;
+  private activeOperation: LocalScanOperation | null = null;
+  private terminalOperation: LocalScanOperation | null = null;
+
+  private scanTask<T>(task: () => Promise<T>): Promise<T> {
+    return this.activeOperation?.run(task) ?? task();
+  }
+
+  private readScanDirectory(directoryPath: string): Promise<Dirent[]> {
+    return this.scanTask(async () => {
+      try {
+        return await fs.readdir(directoryPath, { withFileTypes: true });
+      } catch (error) {
+        throw new ScanDirectoryReadError(directoryPath, error);
+      }
+    });
+  }
+
+  private async handleUnreadableFolder(relativePath: string, error: unknown, onUnreadableFolder: UnreadableFolderHandler): Promise<void> {
+    if (!(error instanceof ScanDirectoryReadError) || appConfig.scanMediaErrorMode === 'fail') throw error;
+    await onUnreadableFolder(relativePath, error);
+  }
+
+  private async runDiscoveryTasks<T>(items: T[], task: (item: T) => Promise<void>): Promise<void> {
+    if (appConfig.scanMediaErrorMode === 'fail') {
+      for (const item of items) await this.scanTask(() => task(item));
+      return;
+    }
+    const iterator = items.values();
+    const workers = Array.from({ length: Math.min(items.length, appConfig.scanDiscoveryConcurrency) }, async () => {
+      let failure: unknown;
+      for (let item = iterator.next(); !item.done; item = iterator.next()) {
+        try {
+          await this.scanTask(() => discoveryLimit(() => task(item.value)));
+        } catch (error) {
+          if (error instanceof ScanCancelledError) throw error;
+          failure ??= error;
+        }
+      }
+      if (failure) throw failure;
+    });
+    const results = await Promise.allSettled(workers);
+    await this.activeOperation?.checkpoint();
+    const failure = results.find(result => result.status === 'rejected');
+    if (failure?.status === 'rejected') throw failure.reason;
+  }
+
+  controlOperation(id: string, action: ScanControl): LocalScanOperation['snapshot'] {
+    const operation = this.activeOperation ?? this.terminalOperation;
+    if (!operation || operation.id !== id) throw new ScanControlError('That scan operation is no longer current.');
+    operation.control(action);
+    return operation.snapshot;
+  }
+
+  stopActiveOperationForShutdown(): void {
+    const operation = this.activeOperation;
+    if (operation?.controls.includes('cancel')) operation.control('cancel');
+  }
+
+  private repairSettingKey(sourceId: number): string {
+    return 'scan-derivative-repair-pending:' + sourceId;
+  }
+
+  getSourceProgress(id: number): { syncing: boolean; progress: number } {
+    if (this.runningSourceId !== id) return { syncing: this.pendingSources.has(id), progress: 0 };
+    const { phase, queuedDerivativeJobs, processedDerivativeJobs, discoveredFolders, processedFolders } = this.progress;
+    const progress = phase === 'derivatives'
+      ? 75 + 24 * processedDerivativeJobs / Math.max(1, queuedDerivativeJobs)
+      : 10 + 64 * processedFolders / Math.max(1, discoveredFolders);
+    return { syncing: true, progress: Math.round(progress) };
+  }
+
+  private updateLocalSourceAfterScan(source: LocalSource, summary: ScanSummary, status?: string): void {
+    const cancelled = summary.status === 'cancelled';
+    const complete = summary.status === 'completed' || summary.status === 'completed_with_errors';
+    const message = status === 'empty_review' ? 'This location appears empty. Check the mount, or confirm that it was intentionally emptied.'
+      : status === 'unavailable' ? 'Foldergram cannot access this location. Check the folder or mount and try again.'
+      : !complete ? 'The scan did not finish. Check the folder and review the scan report.'
+      : summary.status === 'completed_with_errors' ? 'Some media could not be indexed. Review the scan report.' : null;
+    const db = databaseManager.connection;
+    db.prepare(`
+      UPDATE media_sources SET
+        status = CASE WHEN $cancelled THEN status ELSE $status END,
+        last_error = CASE WHEN $cancelled THEN last_error ELSE $message END,
+        progress = CASE WHEN $cancelled THEN progress WHEN $complete THEN 100 ELSE 0 END,
+        updated_at = CURRENT_TIMESTAMP,
+        last_success = CASE WHEN $complete THEN CURRENT_TIMESTAMP ELSE last_success END,
+        asset_count = CASE WHEN $refreshCounts THEN (
+          SELECT count(*) FROM images WHERE source_id = $id AND is_deleted = 0
+        ) ELSE asset_count END,
+        folder_count = CASE WHEN $refreshCounts THEN (SELECT count(DISTINCT folders.id) FROM folders
+          LEFT JOIN posts ON posts.folder_id = folders.id AND posts.is_deleted = 0
+          LEFT JOIN images ON images.id = folders.avatar_image_id AND images.is_deleted = 0
+          WHERE folders.source_id = $id AND folders.role = 'normal' AND (posts.id IS NOT NULL OR images.id IS NOT NULL)) ELSE folder_count END,
+        generation = generation + $bumpGeneration
+      WHERE id = $id
+    `).run({
+      $id: source.id,
+      $cancelled: Number(cancelled),
+      $complete: Number(complete),
+      $status: status ?? (complete ? 'ready' : 'error'),
+      $message: message,
+      $refreshCounts: Number(complete || cancelled),
+      // A cancelled folder can commit media before its counts reach the scan summary.
+      $bumpGeneration: Number(cancelled || summary.new_files + summary.updated_files + summary.removed_files > 0 || (complete && !source.last_success))
+    });
+  }
 
   getProgress(): ScanProgressSnapshot {
+    const operation = this.activeOperation ?? this.terminalOperation;
     return {
       ...this.progress,
+      ...(operation ? { operation: operation.snapshot } : {}),
+      ...(this.activeOperation ? {
+        isScanning: true,
+        scanReason: this.activeOperation.reason,
+        phase: this.progress.phase === 'idle' ? 'discovery' as const : this.progress.phase,
+        startedAt: this.activeOperation.startedAt
+      } : {}),
       lastCompletedScan: this.progress.lastCompletedScan ? { ...this.progress.lastCompletedScan } : null
     };
   }
 
-  isLibraryRebuildRequired(): boolean {
+  hasPendingLibraryWork(): boolean {
+    return this.activeOrQueuedJobs > 0;
+  }
+
+  hasEnabledAdditionalSources(): boolean {
+    return listLocalSources().some(source => source.managed_by === 'settings' && source.enabled);
+  }
+
+  isLibraryRebuildRequired(sourceId?: number): boolean {
+    if (sourceId !== undefined && sourceId !== primaryLocalSource().id) return false;
     return appSettingsRepository.get(LIBRARY_REBUILD_REQUIRED_SETTING_KEY) === '1';
   }
 
@@ -606,16 +817,24 @@ class ScannerService {
     const normalizedStoredGalleryRoot = storedGalleryRoot ? normalizePath(storedGalleryRoot) : null;
     const hasStoredGalleryRoot = normalizedStoredGalleryRoot !== null;
     const galleryRootChanged = normalizedStoredGalleryRoot !== currentGalleryRoot;
-    const hasIndexedFolders = folderRepository.getAll().length > 0;
+    const primary = primaryLocalSource();
+    const hasIndexedFolders = folderRepository.getAll(primary.id).length > 0;
+    const newSources = listLocalSources().filter(source => source.managed_by === 'settings' && source.enabled && !source.last_success);
+    for (const source of newSources) void this.scanSource(source.id, reason).catch(error => log.error('Startup source scan failed', error));
     const pendingDerivativeMigrationRows = imageRepository.countPendingDerivativeMigrationRows();
     const requiresDerivativeMigration = pendingDerivativeMigrationRows > 0;
 
     if (galleryRootChanged && normalizedStoredGalleryRoot && hasIndexedFolders) {
+      if (permanentDeletionService.hasPendingSourceRecovery(primary.id)) {
+        this.markLibraryRebuildRequired(normalizedStoredGalleryRoot);
+        return 'blocked';
+      }
       const relocationValidation = libraryRelocationService.validateCurrentGalleryRoot();
 
       if (relocationValidation.status === 'validated') {
         this.clearLibraryRebuildRequirement();
         appSettingsRepository.set(LAST_SUCCESSFUL_GALLERY_ROOT_SETTING_KEY, currentGalleryRoot);
+        bindPrimaryRoot(appConfig.galleryRoot);
         log.info(
           joinLogParts([
             'Gallery root relocation validated',
@@ -652,12 +871,14 @@ class ScannerService {
           formatStep('repair-derivatives', formatToggle(options.repairUnchangedDerivatives))
         ])
       );
-      void this.scanAll(reason, options).catch((error: unknown) => {
+      void this.scanSource(primary.id, reason, options).catch((error: unknown) => {
         const message = error instanceof Error ? error.message : String(error);
         log.error(`Startup scan failed (${reason})`, message);
       });
       return 'scan';
     }
+
+    if (newSources.length > 0) return 'scan';
 
     if (requiresDerivativeMigration) {
       log.info(
@@ -687,8 +908,48 @@ class ScannerService {
       ...options
     });
 
-    await this.enqueue(async () => this.performFullScan(reason, resolvedOptions), options);
-    return scanRunRepository.latest();
+    const report: { latest?: ScanRunRecord } = {};
+    const result = await this.enqueue(reason, async () => {
+      const sources = listLocalSources().filter(source => source.enabled);
+      const aggregate = createEmptySummary();
+      for (const source of sources) {
+        const scan = await this.performFullScan(source, reason, resolvedOptions);
+        report.latest = scanRunRepository.latest();
+        if (sources.length === 1) return scan;
+        aggregate.scanned_files += scan.scanned_files;
+        aggregate.new_files += scan.new_files;
+        aggregate.updated_files += scan.updated_files;
+        aggregate.removed_files += scan.removed_files;
+        aggregate.warning_count += scan.warning_count;
+        if (scan.error_text) aggregate.error_text = [aggregate.error_text, scan.error_text].filter(Boolean).join('\n');
+        if (scan.warning_text) aggregate.warning_text = [aggregate.warning_text, scan.warning_text].filter(Boolean).join('\n');
+        if (scan.status === 'cancelled') {
+          aggregate.status = 'cancelled';
+          break;
+        }
+        if (scan.status !== 'completed') aggregate.status = 'completed_with_errors';
+      }
+      return aggregate;
+    }, options);
+    return report.latest ? { ...report.latest, ...result } : undefined;
+  }
+
+  scanSource(id: number, reason = 'source', options: EnqueueScanOptions & { confirmEmpty?: boolean } = {}): Promise<ScanRunRecord | undefined> {
+    const pending = this.pendingSources.get(id);
+    if (pending) return pending;
+    let lastRun: ScanRunRecord | undefined;
+    const job = this.enqueue(reason, async () => {
+      const source = getLocalSource(id);
+      if (!source?.enabled) throw new Error('Enable the source before syncing.');
+      const result = await this.performFullScan(source, reason, resolveFullScanOptions({
+        allowDerivativeMigration: source.managed_by === 'environment' && reason !== 'startup' && !reason.startsWith('watcher'),
+        ...options
+      }), { confirmEmpty: options.confirmEmpty === true });
+      lastRun = scanRunRepository.latest();
+      return result;
+    }, options).then(() => lastRun).finally(() => this.pendingSources.delete(id));
+    this.pendingSources.set(id, job);
+    return job;
   }
 
   async rebuildLibraryIndex(reason = 'rebuild'): Promise<ScanRunRecord | undefined> {
@@ -698,26 +959,30 @@ class ScannerService {
       allowDerivativeMigration: true
     });
 
-    await this.enqueue(async () => this.performLibraryRebuild(reason, resolvedOptions));
+    await this.enqueue(reason, async () => this.performLibraryRebuild(reason, resolvedOptions));
     return scanRunRepository.latest();
   }
 
   async rebuildThumbnails(reason = 'rebuild-thumbnails'): Promise<ScanRunRecord | undefined> {
-    await this.enqueue(async () => this.performThumbnailRebuild(reason));
+    await this.enqueue(reason, async () => this.performThumbnailRebuild(reason));
     return scanRunRepository.latest();
   }
 
-  async scanChangedPaths(relativePaths: string[], reason = 'watcher'): Promise<ScanRunRecord | undefined> {
+  async scanChangedPaths(relativePaths: string[], reason = 'watcher', sourceId?: number): Promise<ScanRunRecord | undefined> {
     if (relativePaths.length === 0) {
       return scanRunRepository.latest();
     }
 
-    await this.enqueue(async () => this.performIncrementalScan(relativePaths, reason));
+    await this.enqueue(reason, async () => {
+      const source = sourceId === undefined ? primaryLocalSource() : getLocalSource(sourceId);
+      if (!source?.enabled) return createEmptySummary();
+      return this.performIncrementalScan(source, relativePaths, reason);
+    });
     return scanRunRepository.latest();
   }
 
-  private async enqueue(job: () => Promise<ScanSummary>, options: EnqueueScanOptions = {}): Promise<ScanSummary> {
-    if (options.rejectIfBusy && this.activeOrQueuedJobs > 0) {
+  private async enqueue(reason: string, job: () => Promise<ScanSummary>, options: EnqueueScanOptions = {}): Promise<ScanSummary> {
+    if (options.rejectIfBusy && this.hasPendingLibraryWork()) {
       throw new ScanBusyError();
     }
 
@@ -726,11 +991,31 @@ class ScannerService {
       if (options.beforeEnqueue) {
         options.beforeEnqueue();
       }
+      const operation = new LocalScanOperation(reason,
+        () => maintenanceOperationLock.suspendConflictingRequests(),
+        () => maintenanceOperationLock.resumeConflictingRequests());
       const runWithMaintenanceLock = () => maintenanceOperationLock.runExclusive(async () => {
-        const { permanentDeletionService } = await import('./permanent-deletion-service.js');
-        await permanentDeletionService.recoverPendingDeletionsWhileLocked();
-        return job();
-      });
+        this.activeOperation = operation;
+        operation.state = 'running';
+        try {
+          try {
+            await permanentDeletionService.recoverPendingDeletionsWhileLocked();
+          } catch (error) {
+            log.error('Permanent deletion recovery failed; scan will continue', error);
+          }
+          const summary = await job();
+          operation.finish(summary.status === 'cancelled' ? 'cancelled'
+            : summary.status === 'failed' || summary.status === 'skipped_unavailable' ? 'failed' : 'completed');
+          return summary;
+        } catch (error) {
+          operation.finish('failed');
+          throw error;
+        } finally {
+          this.activeOperation = null;
+          this.terminalOperation = operation;
+          this.finishProgress();
+        }
+      }, { waitDuringPause: true });
       this.queue = this.queue.then(runWithMaintenanceLock, runWithMaintenanceLock);
       return await this.queue;
     } finally {
@@ -860,6 +1145,7 @@ class ScannerService {
 
   private finishProgress(): void {
     this.stopHeartbeat();
+    this.runningSourceId = null;
     this.progress = createIdleProgress(scanRunRepository.latestCompleted() ?? this.progress.lastCompletedScan);
   }
 
@@ -875,7 +1161,7 @@ class ScannerService {
       return;
     }
 
-    if (summary.status !== 'failed') {
+    if (summary.status !== 'failed' && summary.status !== 'cancelled') {
       summary.status = 'completed_with_errors';
     }
 
@@ -897,7 +1183,9 @@ class ScannerService {
     }
 
     const sampleLimit = Math.max(0, MAX_SCAN_ERROR_TEXT_LENGTH - reportNotice.length);
-    summary.error_text = `${errors.sampleText.slice(0, sampleLimit)}${reportNotice}`;
+    const errorText = summary.error_text && !errors.sampleText.includes(summary.error_text)
+      ? `${summary.error_text}\n${errors.sampleText}` : errors.sampleText;
+    summary.error_text = `${errorText.slice(0, sampleLimit)}${reportNotice}`;
   }
 
   private async applyScanWarnings(summary: ScanSummary, warnings: ScanErrorCollector): Promise<void> {
@@ -967,6 +1255,10 @@ class ScannerService {
     appSettingsRepository.set(AVIF_METADATA_REPAIR_VERSION_SETTING_KEY, CURRENT_AVIF_METADATA_REPAIR_VERSION);
   }
 
+  private heicContentRepairKey(sourceId: number): string {
+    return `${HEIC_CONTENT_REPAIR_VERSION_SETTING_KEY}.${sourceId}`;
+  }
+
   private async resetDerivativeDirectory(targetDirectory: string): Promise<void> {
     await fs.mkdir(targetDirectory, { recursive: true });
     const entries = await fs.readdir(targetDirectory, { withFileTypes: true });
@@ -980,8 +1272,8 @@ class ScannerService {
     await this.resetDerivativeDirectory(appConfig.thumbnailsDir);
   }
 
-  private isManagedGalleryPath(relativePath: string): boolean {
-    return matchesRelativeRoot(relativePath, appConfig.managedGalleryRelativeIgnores);
+  private isManagedGalleryPath(relativePath: string, source: LocalSource): boolean {
+    return source.managed_by === 'environment' && matchesRelativeRoot(relativePath, appConfig.managedGalleryRelativeIgnores);
   }
 
   private getCustomExcludedFolderRules(): string[] {
@@ -1000,14 +1292,18 @@ class ScannerService {
   }
 
   private async walkMediaSourceFolders(
+    context: ImageProcessingContext,
     currentAbsolutePath: string,
-    onSourceFolder: (sourceFolder: SourceFolderCandidate) => Promise<void>,
+    onSourceFolder: (sourceFolder: SourceFolderCandidate) => Promise<boolean>,
+    onUnreadableFolder: UnreadableFolderHandler,
     currentRelativePath: string | null = null,
     treatStoriesAsFolders = this.shouldTreatStoriesAsFolders(),
     treatCarouselsAsFolders = this.shouldTreatCarouselsAsFolders(),
-    excludedFolderRules = this.getEffectiveExcludedFolderRules()
+    excludedFolderRules = this.getEffectiveExcludedFolderRules(),
+    onIntentionalExclusion = (_relativePath: string, _exact = false) => {}
   ): Promise<void> {
     if (currentRelativePath && matchesExcludedFolder(currentRelativePath, excludedFolderRules)) {
+      onIntentionalExclusion(currentRelativePath);
       return;
     }
 
@@ -1015,18 +1311,10 @@ class ScannerService {
       currentFolder: currentRelativePath ? normalizePath(currentRelativePath) : ROOT_DISCOVERY_LABEL
     });
 
-    const entries = await fs
-      .readdir(currentAbsolutePath, { withFileTypes: true })
-      .catch((error: unknown) => {
-        const filesystemError = error as NodeJS.ErrnoException;
-        if (filesystemError.code === 'ENOENT') {
-          return null;
-        }
+    const entries = await this.readScanDirectory(currentAbsolutePath);
 
-        throw error;
-      });
-
-    if (!entries) {
+    if (currentRelativePath && hasExclusionMarker(entries)) {
+      onIntentionalExclusion(currentRelativePath);
       return;
     }
 
@@ -1042,7 +1330,9 @@ class ScannerService {
       }
 
       if (entry.isDirectory()) {
-        if (this.isManagedGalleryPath(relativeEntryPath) || matchesExcludedFolder(relativeEntryPath, excludedFolderRules)) {
+        if (this.isManagedGalleryPath(relativeEntryPath, context.source)) continue;
+        if (matchesExcludedFolder(relativeEntryPath, excludedFolderRules)) {
+          onIntentionalExclusion(relativeEntryPath);
           continue;
         }
 
@@ -1060,7 +1350,8 @@ class ScannerService {
         continue;
       }
 
-      if (currentRelativePath && entry.isFile() && isSupportedMediaFile(entry.name)) {
+      if (entry.isSymbolicLink()) onIntentionalExclusion(relativeEntryPath, true);
+      if (currentRelativePath && entry.isFile() && isDiscoverableMediaFile(normalizePath(relativeEntryPath), context)) {
         hasDirectImages = true;
       }
     }
@@ -1071,7 +1362,8 @@ class ScannerService {
         discoveredFolders: this.progress.discoveredFolders + 1,
         currentFolder: normalizedRelativePath
       });
-      await onSourceFolder({
+      // Skipped imports must not establish ownership of the stories directory.
+      hasDirectImages = await onSourceFolder({
         absolutePath: currentAbsolutePath,
         relativePath: normalizedRelativePath
       });
@@ -1086,38 +1378,34 @@ class ScannerService {
         continue;
       }
 
-      await this.walkMediaSourceFolders(
-        childDirectory.absolutePath,
-        onSourceFolder,
-        childDirectory.relativePath,
-        treatStoriesAsFolders,
-        treatCarouselsAsFolders,
-        excludedFolderRules
-      );
+      try {
+        await this.walkMediaSourceFolders(
+          context,
+          childDirectory.absolutePath,
+          onSourceFolder,
+          onUnreadableFolder,
+          childDirectory.relativePath,
+          treatStoriesAsFolders,
+          treatCarouselsAsFolders,
+          excludedFolderRules,
+          onIntentionalExclusion
+        );
+      } catch (error) {
+        await this.handleUnreadableFolder(childDirectory.relativePath, error, onUnreadableFolder);
+      }
     }
   }
 
-  private clearIndexedFolder(sourceFolderPath: string, existingFolders: FolderRecord[]): SourceFolderScanResult {
-    const existingFolder = existingFolders.find(
-      (folder) => normalizePath(folder.folder_path) === normalizePath(sourceFolderPath)
-    );
-    const removedFiles = existingFolder ? imageRepository.markAllDeletedByFolder(existingFolder.id, 'single') : 0;
-
-    if (existingFolder) {
-      folderRepository.setAvatar(existingFolder.id, null, 'auto');
-    }
-
-    folderScanStateRepository.delete(sourceFolderPath);
-
+  private clearIndexedFolder(sourceFolderPath: string): SourceFolderScanResult {
     return {
-      folder: existingFolder ?? null,
+      folder: null,
       sourceFolderPath,
       discoveredDirectImages: false,
       wroteFolder: false,
       scannedFiles: 0,
       newFiles: 0,
       updatedFiles: 0,
-      removedFiles,
+      removedFiles: 0,
       unchangedFiles: 0,
       refreshedUnchangedRows: 0,
       skippedUnchangedRows: 0,
@@ -1137,27 +1425,37 @@ class ScannerService {
   ): Promise<SourceFolderScanResult> {
     const sourceFolderPath = normalizePath(sourceFolder.relativePath);
     const folderStartedAt = performance.now();
-    const entries = await fs
-      .readdir(sourceFolder.absolutePath, { withFileTypes: true })
-      .catch((error: unknown) => {
-        const filesystemError = error as NodeJS.ErrnoException;
-        if (filesystemError.code === 'ENOENT') {
-          return null;
-        }
+    const entries = await this.readScanDirectory(sourceFolder.absolutePath);
 
-        throw error;
-      });
-
-    if (!entries) {
-      return this.clearIndexedFolder(sourceFolderPath, existingFolders);
+    if (hasExclusionMarker(entries)) {
+      return this.clearIndexedFolder(sourceFolderPath);
     }
 
-    const imageFiles = entries.filter(
-      (entry) => entry.isFile() && isSupportedMediaFile(entry.name) && !entry.name.startsWith('.')
+    const metadataFiles = new Map<string, string>();
+    for (const entry of entries) {
+      if (entry.isFile() && !entry.name.startsWith('.')) {
+        const ext = path.extname(entry.name);
+        if (isSupportedMetadataExtension(ext)) {
+          const baseName = path.basename(entry.name, ext).toLowerCase();
+          const fullName = entry.name.toLowerCase();
+          const absPath = path.join(sourceFolder.absolutePath, entry.name);
+          if (!metadataFiles.has(baseName) || ext.toLowerCase() === '.txt') {
+            metadataFiles.set(baseName, absPath);
+          }
+          if (!metadataFiles.has(fullName) || ext.toLowerCase() === '.txt') {
+            metadataFiles.set(fullName, absPath);
+          }
+        }
+      }
+    }
+
+    const imageFiles = entries.filter(entry =>
+      entry.isFile() && !entry.name.startsWith('.')
+      && isDiscoverableMediaFile(normalizePath(`${sourceFolderPath}/${entry.name}`), context)
     );
 
     if (imageFiles.length === 0) {
-      return this.clearIndexedFolder(sourceFolderPath, existingFolders);
+      return this.clearIndexedFolder(sourceFolderPath);
     }
 
     this.setProgress({
@@ -1168,12 +1466,18 @@ class ScannerService {
     const statResult = await this.statIndexedFiles(
       imageFiles.map((entry) => {
         const absolutePath = path.join(sourceFolder.absolutePath, entry.name);
+        const mediaExt = path.extname(entry.name);
+        const mediaBase = path.basename(entry.name, mediaExt).toLowerCase();
+        const mediaFullName = entry.name.toLowerCase();
+        const metadataFilePath = metadataFiles.get(mediaFullName) ?? metadataFiles.get(mediaBase);
         return {
           absolutePath,
-          relativePath: getRelativeGalleryPath(appConfig.galleryRoot, absolutePath)
+          relativePath: getRelativeGalleryPath(context.root, absolutePath),
+          metadataFilePath
         };
       }),
-      errors
+      errors,
+      context
     );
 
     const result = await this.scanIndexedFolderFiles({
@@ -1208,7 +1512,7 @@ class ScannerService {
     return result;
   }
 
-  private async statIndexedFiles(files: IndexedFileReference[], errors: ScanErrorCollector): Promise<StatIndexedFilesResult> {
+  private async statIndexedFiles(files: IndexedFileReference[], errors: ScanErrorCollector, context: ImageProcessingContext): Promise<StatIndexedFilesResult> {
     const activeRelativePaths: string[] = [];
     const discoveredFiles: IndexedFileCandidate[] = [];
     let folderHadErrors = false;
@@ -1218,11 +1522,22 @@ class ScannerService {
       activeRelativePaths.push(normalizedRelativePath);
 
       try {
-        const stats = await fs.stat(file.absolutePath);
+        const absolutePath = resolveLocalPath(context.source, normalizedRelativePath, { scanRoot: context.root });
+        const stats = await fs.stat(absolutePath);
+        let metadataStats: Stats | undefined;
+        if (file.metadataFilePath) {
+          try {
+            metadataStats = await fs.stat(file.metadataFilePath);
+          } catch {
+            // Ignore missing metadata file stat
+          }
+        }
         discoveredFiles.push({
           absolutePath: file.absolutePath,
           relativePath: normalizedRelativePath,
-          stats
+          stats,
+          metadataFilePath: file.metadataFilePath,
+          metadataStats
         });
       } catch (error) {
         folderHadErrors = true;
@@ -1242,13 +1557,7 @@ class ScannerService {
       }
     };
 
-    if (appConfig.scanMediaErrorMode === 'fail') {
-      for (const file of files) {
-        await statFile(file);
-      }
-    } else {
-      await Promise.all(files.map((file) => discoveryLimit(() => statFile(file))));
-    }
+    await this.runDiscoveryTasks(files, statFile);
 
     return {
       activeRelativePaths,
@@ -1258,6 +1567,7 @@ class ScannerService {
   }
 
   private async collectRecursiveMediaFiles(
+    context: ImageProcessingContext,
     currentAbsolutePath: string,
     currentRelativePath: string,
     excludedFolderRules: string[]
@@ -1266,18 +1576,9 @@ class ScannerService {
       return [];
     }
 
-    const entries = await fs
-      .readdir(currentAbsolutePath, { withFileTypes: true })
-      .catch((error: unknown) => {
-        const filesystemError = error as NodeJS.ErrnoException;
-        if (filesystemError.code === 'ENOENT') {
-          return null;
-        }
+    const entries = await this.readScanDirectory(currentAbsolutePath);
 
-        throw error;
-      });
-
-    if (!entries) {
+    if (hasExclusionMarker(entries)) {
       return [];
     }
 
@@ -1290,15 +1591,15 @@ class ScannerService {
       }
 
       if (entry.isDirectory()) {
-        if (this.isManagedGalleryPath(relativeEntryPath) || matchesExcludedFolder(relativeEntryPath, excludedFolderRules)) {
+        if (this.isManagedGalleryPath(relativeEntryPath, context.source) || matchesExcludedFolder(relativeEntryPath, excludedFolderRules)) {
           continue;
         }
 
-        files.push(...await this.collectRecursiveMediaFiles(path.join(currentAbsolutePath, entry.name), relativeEntryPath, excludedFolderRules));
+        files.push(...await this.collectRecursiveMediaFiles(context, path.join(currentAbsolutePath, entry.name), relativeEntryPath, excludedFolderRules));
         continue;
       }
 
-      if (entry.isFile() && isSupportedMediaFile(entry.name)) {
+      if (entry.isFile() && isDiscoverableMediaFile(relativeEntryPath, context)) {
         files.push({
           absolutePath: path.join(currentAbsolutePath, entry.name),
           relativePath: relativeEntryPath
@@ -1319,20 +1620,12 @@ class ScannerService {
     errors: ScanErrorCollector,
     options: FullScanOptions,
     context: ImageProcessingContext,
-    excludedFolderRules: string[]
+    excludedFolderRules: string[],
+    onUnreadableFolder: UnreadableFolderHandler
   ): Promise<SourceFolderScanResult[]> {
-    const ownerEntries = await fs
-      .readdir(sourceFolder.absolutePath, { withFileTypes: true })
-      .catch((error: unknown) => {
-        const filesystemError = error as NodeJS.ErrnoException;
-        if (filesystemError.code === 'ENOENT') {
-          return null;
-        }
+    const ownerEntries = await this.readScanDirectory(sourceFolder.absolutePath);
 
-        throw error;
-      });
-
-    if (!ownerEntries) {
+    if (hasExclusionMarker(ownerEntries)) {
       return [];
     }
 
@@ -1344,7 +1637,7 @@ class ScannerService {
       const relativeEntryPath = normalizePath(`${sourceFolder.relativePath}/${entry.name}`);
       return (
         !isHiddenPath(relativeEntryPath) &&
-        !this.isManagedGalleryPath(relativeEntryPath) &&
+        !this.isManagedGalleryPath(relativeEntryPath, context.source) &&
         !matchesExcludedFolder(relativeEntryPath, excludedFolderRules) &&
         isStoriesFolderName(entry.name)
       );
@@ -1356,28 +1649,51 @@ class ScannerService {
 
     const storiesAbsolutePath = path.join(sourceFolder.absolutePath, storiesDirectory.name);
     const storiesRelativePath = normalizePath(`${sourceFolder.relativePath}/${storiesDirectory.name}`);
-    const storiesEntries = await fs
-      .readdir(storiesAbsolutePath, { withFileTypes: true })
-      .catch((error: unknown) => {
-        const filesystemError = error as NodeJS.ErrnoException;
-        if (filesystemError.code === 'ENOENT') {
-          return null;
-        }
-
-        throw error;
-      });
-
-    if (!storiesEntries) {
+    let storiesEntries: Dirent[];
+    try {
+      storiesEntries = await this.readScanDirectory(storiesAbsolutePath);
+    } catch (error) {
+      await this.handleUnreadableFolder(storiesRelativePath, error, onUnreadableFolder);
       return [];
+    }
+
+    if (hasExclusionMarker(storiesEntries)) {
+      return [];
+    }
+
+    const storyMetadataFiles = new Map<string, string>();
+    for (const entry of storiesEntries) {
+      if (entry.isFile() && !entry.name.startsWith('.')) {
+        const ext = path.extname(entry.name);
+        if (isSupportedMetadataExtension(ext)) {
+          const baseName = path.basename(entry.name, ext).toLowerCase();
+          const fullName = entry.name.toLowerCase();
+          const absPath = path.join(storiesAbsolutePath, entry.name);
+          if (!storyMetadataFiles.has(baseName) || ext.toLowerCase() === '.txt') {
+            storyMetadataFiles.set(baseName, absPath);
+          }
+          if (!storyMetadataFiles.has(fullName) || ext.toLowerCase() === '.txt') {
+            storyMetadataFiles.set(fullName, absPath);
+          }
+        }
+      }
     }
 
     const storyResults: SourceFolderScanResult[] = [];
     const directStoryFiles = storiesEntries
-      .filter((entry) => entry.isFile() && isSupportedMediaFile(entry.name) && !entry.name.startsWith('.'))
-      .map((entry) => ({
-        absolutePath: path.join(storiesAbsolutePath, entry.name),
-        relativePath: normalizePath(`${storiesRelativePath}/${entry.name}`)
-      }));
+      .filter(entry => entry.isFile() && !entry.name.startsWith('.')
+        && isDiscoverableMediaFile(normalizePath(`${storiesRelativePath}/${entry.name}`), context))
+      .map((entry) => {
+        const mediaExt = path.extname(entry.name);
+        const mediaBase = path.basename(entry.name, mediaExt).toLowerCase();
+        const mediaFullName = entry.name.toLowerCase();
+        const metadataFilePath = storyMetadataFiles.get(mediaFullName) ?? storyMetadataFiles.get(mediaBase);
+        return {
+          absolutePath: path.join(storiesAbsolutePath, entry.name),
+          relativePath: normalizePath(`${storiesRelativePath}/${entry.name}`),
+          metadataFilePath
+        };
+      });
 
     if (directStoryFiles.length > 0) {
       const startedAt = performance.now();
@@ -1385,7 +1701,7 @@ class ScannerService {
         currentFolder: storiesRelativePath,
         discoveredImages: this.progress.discoveredImages + directStoryFiles.length
       });
-      const statResult = await this.statIndexedFiles(directStoryFiles, errors);
+      const statResult = await this.statIndexedFiles(directStoryFiles, errors, context);
       const result = await this.scanIndexedFolderFiles({
         folderPath: storiesRelativePath,
         scannedFileCount: directStoryFiles.length,
@@ -1428,18 +1744,25 @@ class ScannerService {
       const capsuleRelativePath = normalizePath(`${storiesRelativePath}/${entry.name}`);
       if (
         isHiddenPath(capsuleRelativePath) ||
-        this.isManagedGalleryPath(capsuleRelativePath) ||
+        this.isManagedGalleryPath(capsuleRelativePath, context.source) ||
         matchesExcludedFolder(capsuleRelativePath, excludedFolderRules)
       ) {
         continue;
       }
 
       const startedAt = performance.now();
-      const nestedFiles = await this.collectRecursiveMediaFiles(
-        path.join(storiesAbsolutePath, entry.name),
-        capsuleRelativePath,
-        excludedFolderRules
-      );
+      let nestedFiles: IndexedFileReference[];
+      try {
+        nestedFiles = await this.collectRecursiveMediaFiles(
+          context,
+          path.join(storiesAbsolutePath, entry.name),
+          capsuleRelativePath,
+          excludedFolderRules
+        );
+      } catch (error) {
+        await this.handleUnreadableFolder(capsuleRelativePath, error, onUnreadableFolder);
+        continue;
+      }
       if (nestedFiles.length === 0) {
         continue;
       }
@@ -1448,7 +1771,7 @@ class ScannerService {
         currentFolder: capsuleRelativePath,
         discoveredImages: this.progress.discoveredImages + nestedFiles.length
       });
-      const statResult = await this.statIndexedFiles(nestedFiles, errors);
+      const statResult = await this.statIndexedFiles(nestedFiles, errors, context);
       const result = await this.scanIndexedFolderFiles({
         folderPath: capsuleRelativePath,
         scannedFileCount: nestedFiles.length,
@@ -1496,20 +1819,13 @@ class ScannerService {
     warnings: ScanErrorCollector,
     options: FullScanOptions,
     context: ImageProcessingContext,
-    excludedFolderRules: string[]
+    discovery: CarouselDiscovery,
+    excludedFolderRules: string[],
+    onUnreadableFolder: UnreadableFolderHandler
   ): Promise<ReservedCarouselScanResult> {
-    const ownerEntries = await fs
-      .readdir(sourceFolder.absolutePath, { withFileTypes: true })
-      .catch((error: unknown) => {
-        const filesystemError = error as NodeJS.ErrnoException;
-        if (filesystemError.code === 'ENOENT') {
-          return null;
-        }
+    const ownerEntries = await this.readScanDirectory(sourceFolder.absolutePath);
 
-        throw error;
-      });
-
-    if (!ownerEntries) {
+    if (hasExclusionMarker(ownerEntries)) {
       return { ownerFolder: null, results: [] };
     }
 
@@ -1521,7 +1837,7 @@ class ScannerService {
       const relativeEntryPath = normalizePath(`${sourceFolder.relativePath}/${entry.name}`);
       return (
         !isHiddenPath(relativeEntryPath) &&
-        !this.isManagedGalleryPath(relativeEntryPath) &&
+        !this.isManagedGalleryPath(relativeEntryPath, context.source) &&
         !matchesExcludedFolder(relativeEntryPath, excludedFolderRules) &&
         isCarouselsFolderName(entry.name)
       );
@@ -1533,25 +1849,29 @@ class ScannerService {
 
     const carouselsAbsolutePath = path.join(sourceFolder.absolutePath, carouselsDirectory.name);
     const carouselsRelativePath = normalizePath(`${sourceFolder.relativePath}/${carouselsDirectory.name}`);
-    const carouselsEntries = await fs
-      .readdir(carouselsAbsolutePath, { withFileTypes: true })
-      .catch((error: unknown) => {
-        const filesystemError = error as NodeJS.ErrnoException;
-        if (filesystemError.code === 'ENOENT') {
-          return null;
-        }
+    let carouselsEntries: Dirent[];
+    try {
+      carouselsEntries = await this.readScanDirectory(carouselsAbsolutePath);
+    } catch (error) {
+      await this.handleUnreadableFolder(carouselsRelativePath, error, onUnreadableFolder);
+      return { ownerFolder: null, results: [] };
+    }
 
-        throw error;
-      });
-
-    if (!carouselsEntries) {
+    if (hasExclusionMarker(carouselsEntries)) {
+      const ownerFolder = existingFolders.find((folder) => (
+        folder.role === 'normal' && normalizePath(folder.folder_path) === normalizePath(sourceFolder.relativePath)
+      ));
+      if (ownerFolder) {
+        discovery.scopes.push({ folderId: ownerFolder.id, rootPath: carouselsRelativePath, activePaths: [] });
+      }
       return { ownerFolder: null, results: [] };
     }
 
     const carouselResults: SourceFolderScanResult[] = [];
 
-    const rootMediaFiles = carouselsEntries.filter(
-      (entry) => entry.isFile() && isSupportedMediaFile(entry.name) && !entry.name.startsWith('.')
+    const rootMediaFiles = carouselsEntries.filter(entry =>
+      entry.isFile() && !entry.name.startsWith('.')
+      && isDiscoverableMediaFile(normalizePath(`${carouselsRelativePath}/${entry.name}`), context)
     );
     for (const rootFile of rootMediaFiles) {
       const relPath = normalizePath(`${carouselsRelativePath}/${rootFile.name}`);
@@ -1568,7 +1888,7 @@ class ScannerService {
       const relPath = normalizePath(`${carouselsRelativePath}/${entry.name}`);
       return (
         !isHiddenPath(relPath) &&
-        !this.isManagedGalleryPath(relPath) &&
+        !this.isManagedGalleryPath(relPath, context.source) &&
         !matchesExcludedFolder(relPath, excludedFolderRules)
       );
     });
@@ -1584,20 +1904,32 @@ class ScannerService {
       const postRelativePath = normalizePath(`${carouselsRelativePath}/${postEntry.name}`);
       const postAbsolutePath = path.join(carouselsAbsolutePath, postEntry.name);
 
-      const postDirEntries = await fs
-        .readdir(postAbsolutePath, { withFileTypes: true })
-        .catch(() => null);
+      let postDirEntries: Dirent[];
+      try {
+        postDirEntries = await this.readScanDirectory(postAbsolutePath);
+      } catch (error) {
+        await this.handleUnreadableFolder(postRelativePath, error, onUnreadableFolder);
+        activeCarouselPostPaths.push(postRelativePath);
+        continue;
+      }
 
-      if (!postDirEntries) continue;
+      if (hasExclusionMarker(postDirEntries)) continue;
 
       const nestedDirs = postDirEntries.filter((e) => e.isDirectory() && !e.name.startsWith('.'));
       for (const nestedDir of nestedDirs) {
         const nestedRelPath = normalizePath(`${postRelativePath}/${nestedDir.name}`);
-        const nestedMedia = await this.collectRecursiveMediaFiles(
-          path.join(postAbsolutePath, nestedDir.name),
-          nestedRelPath,
-          excludedFolderRules
-        );
+        let nestedMedia: IndexedFileReference[];
+        try {
+          nestedMedia = await this.collectRecursiveMediaFiles(
+            context,
+            path.join(postAbsolutePath, nestedDir.name),
+            nestedRelPath,
+            excludedFolderRules
+          );
+        } catch (error) {
+          await this.handleUnreadableFolder(nestedRelPath, error, onUnreadableFolder);
+          continue;
+        }
         if (nestedMedia.length > 0) {
           await warnings.add(
             formatScanError(nestedRelPath, 'Nested media subfolders inside carousel post directories are ignored.')
@@ -1605,8 +1937,9 @@ class ScannerService {
         }
       }
 
-      const directMediaEntries = postDirEntries.filter(
-        (e) => e.isFile() && isSupportedMediaFile(e.name) && !e.name.startsWith('.')
+      const directMediaEntries = postDirEntries.filter(entry =>
+        entry.isFile() && !entry.name.startsWith('.')
+        && isDiscoverableMediaFile(normalizePath(`${postRelativePath}/${entry.name}`), context)
       );
 
       if (directMediaEntries.length === 0) continue;
@@ -1631,14 +1964,43 @@ class ScannerService {
       activeCarouselPostPaths.push(postRelativePath);
 
       if (!ownerFolder) {
-        ownerFolder = this.resolveFolder(existingFolders, usedSlugs, sourceFolder.relativePath).folder;
+        ownerFolder = this.resolveFolder(context.source.id, existingFolders, usedSlugs, sourceFolder.relativePath).folder;
+      }
+
+      const carouselMetaEntry = postDirEntries.find((e) =>
+        e.isFile() && !e.name.startsWith('.') &&
+        ['metadata.txt', 'metadata.nfo', 'post.txt', 'post.nfo', `${postEntry.name.toLowerCase()}.txt`, `${postEntry.name.toLowerCase()}.nfo`].includes(e.name.toLowerCase())
+      );
+      const carouselMetadataPath = carouselMetaEntry ? path.join(postAbsolutePath, carouselMetaEntry.name) : undefined;
+
+      const slideMetadataFiles = new Map<string, string>();
+      for (const entry of postDirEntries) {
+        if (entry.isFile() && !entry.name.startsWith('.')) {
+          const ext = path.extname(entry.name);
+          if (isSupportedMetadataExtension(ext)) {
+            const baseName = path.basename(entry.name, ext).toLowerCase();
+            const fullName = entry.name.toLowerCase();
+            const absPath = path.join(postAbsolutePath, entry.name);
+            if (!slideMetadataFiles.has(baseName) || ext.toLowerCase() === '.txt') {
+              slideMetadataFiles.set(baseName, absPath);
+            }
+            if (!slideMetadataFiles.has(fullName) || ext.toLowerCase() === '.txt') {
+              slideMetadataFiles.set(fullName, absPath);
+            }
+          }
+        }
       }
 
       const directFiles = validEntries.map((e) => {
         const abs = path.join(postAbsolutePath, e.name);
+        const mediaExt = path.extname(e.name);
+        const mediaBase = path.basename(e.name, mediaExt).toLowerCase();
+        const mediaFullName = e.name.toLowerCase();
+        const metadataFilePath = slideMetadataFiles.get(mediaFullName) ?? slideMetadataFiles.get(mediaBase);
         return {
           absolutePath: abs,
-          relativePath: normalizePath(`${postRelativePath}/${e.name}`)
+          relativePath: normalizePath(`${postRelativePath}/${e.name}`),
+          metadataFilePath
         };
       });
 
@@ -1647,7 +2009,17 @@ class ScannerService {
         discoveredImages: this.progress.discoveredImages + directFiles.length
       });
 
-      const statResult = await this.statIndexedFiles(directFiles, errors);
+      const statResult = await this.statIndexedFiles(directFiles, errors, context);
+      await this.validateCarouselDestination(postRelativePath, statResult.discoveredFiles, context);
+      let carouselMetadataStats: Stats | undefined;
+      if (carouselMetadataPath) {
+        try {
+          carouselMetadataStats = await fs.stat(carouselMetadataPath);
+        } catch {
+          // Ignore missing carousel metadata file
+        }
+      }
+
       const result = await this.scanIndexedFolderFiles({
         folderPath: postRelativePath,
         scannedFileCount: directFiles.length,
@@ -1663,54 +2035,204 @@ class ScannerService {
         logLabel: 'Carousel item indexed',
         role: 'carousel_source',
         carouselOwnerFolderId: ownerFolder.id,
-        folderHadErrors: statResult.folderHadErrors
+        folderHadErrors: statResult.folderHadErrors,
+        extraMetadataEntries: carouselMetadataStats && carouselMetadataPath ? [{
+          relativePath: getRelativeGalleryPath(context.root, carouselMetadataPath),
+          fileSize: carouselMetadataStats.size,
+          mtimeMs: carouselMetadataStats.mtimeMs
+        }] : undefined
       });
 
       const indexedImageRecords: ImageRecord[] = [];
       for (const fileCandidate of statResult.discoveredFiles) {
         const normalizedRelPath = normalizePath(fileCandidate.relativePath);
-        const imgRecord = imageRepository.getByRelativePath(normalizedRelPath);
+        const imgRecord = imageRepository.getByRelativePath(normalizedRelPath, context.source.id);
         if (imgRecord) indexedImageRecords.push(imgRecord);
       }
       indexedImageRecords.sort((a, b) => compareNaturalFilename(a.filename, b.filename));
 
       if (indexedImageRecords.length > 0) {
-        const imageIds = indexedImageRecords.map((img) => img.id);
-        const existingPost =
-          postRepository.findByExactImageIds(imageIds) ?? postRepository.findBySourcePath(postRelativePath);
-        const firstItem = indexedImageRecords[0];
-        const newestItemTimestamp = Math.max(...indexedImageRecords.map((image) => image.sort_timestamp));
-        const sortTimestamp = existingPost?.sort_timestamp ?? newestItemTimestamp;
-        const takenAt = firstItem.taken_at ?? null;
-
-        const itemsPayload = indexedImageRecords.map((img, idx) => ({
-          imageId: img.id,
-          position: idx + 1
-        }));
-        postRepository.upsertPostWithItems({
-          existingPostId: existingPost?.id,
-          id: !existingPost && indexedImageRecords.length === 1 ? firstItem.id : undefined,
+        discovery.posts.push({
           folderId: ownerFolder.id,
-          placeId: firstItem.place_id,
-          postType: indexedImageRecords.length > 1 ? 'carousel' : 'single',
           sourcePath: postRelativePath,
-          caption: existingPost?.caption ?? null,
-          takenAt,
-          takenAtSource: firstItem.taken_at_source,
-          sortTimestamp,
-          isDeleted: 0,
-          isTrashed: 0
-        }, itemsPayload);
+          metadataFilePath: carouselMetadataPath,
+          images: indexedImageRecords.map(({ id, place_id, taken_at, taken_at_source, sort_timestamp, caption }) => (
+            { id, place_id, taken_at, taken_at_source, sort_timestamp, caption }
+          ))
+        });
       }
 
       carouselResults.push(result);
     }
 
     if (ownerFolder) {
-      postRepository.softDeleteMissingReservedCarousels(ownerFolder.id, carouselsRelativePath, activeCarouselPostPaths);
+      discovery.scopes.push({ folderId: ownerFolder.id, rootPath: carouselsRelativePath, activePaths: activeCarouselPostPaths });
     }
 
     return { ownerFolder, results: carouselResults };
+  }
+
+  private async validateCarouselDestination(
+    sourcePath: string,
+    files: IndexedFileCandidate[],
+    context: ImageProcessingContext
+  ): Promise<void> {
+    const index = context.carouselSourceIndex;
+    if (!index) return;
+    const destinationPost = postRepository.findBySourcePath(sourcePath, context.source.id);
+    if (!destinationPost) return;
+
+    const currentPaths = new Set(files.map(file => file.relativePath));
+    const indexedItems = postRepository.listImageRecords(destinationPost.id);
+    const membershipChanged = indexedItems.length !== files.length || indexedItems.some(image => !currentPaths.has(image.relative_path));
+    const mediaChanged = files.some(file => {
+      const existingByPath = imageRepository.getByRelativePath(file.relativePath, context.source.id);
+      return existingByPath?.checksum_or_fingerprint !== createFingerprint(file.relativePath, file.stats.size, file.stats.mtimeMs);
+    });
+    // Without a change, deleting a duplicate elsewhere is indistinguishable from a rename.
+    if (!membershipChanged && !mediaChanged) return;
+
+    for (const file of files) {
+      const signature = createReusableDerivativeSignature(file.stats.size, file.stats.mtimeMs, path.extname(file.relativePath));
+      for (const candidate of index.get(signature) ?? []) {
+        if (candidate.postId === destinationPost.id) continue;
+        if (await this.pathExists(resolveLocalPath(context.source, candidate.relativePath, { scanRoot: context.root, allowMissing: true }))) continue;
+        throw new Error(
+          `Cannot safely reconcile ${sourcePath}: incoming slides match a different indexed post (${candidate.sourcePath}). ` +
+          'Move the renamed carousel to a directory name that has not been indexed and scan again.'
+        );
+      }
+    }
+  }
+
+  private async reconcileCarouselPosts(
+    discovery: CarouselDiscovery,
+    context: ImageProcessingContext,
+    unreadableFolderPaths: string[]
+  ): Promise<CarouselReconciliationResult> {
+    const ownersByImage = new Map<number, number>();
+    const destinationsByPost = new Map<number, Set<string>>();
+    const sourceExists = new Map<number, boolean>();
+    const preservedPaths = new Set<string>(unreadableFolderPaths);
+    const deferredPostOwners = new Map<number, number>();
+    const discoveryIncomplete = unreadableFolderPaths.length > 0;
+
+    // Discover every destination before any carousel can replace its memberships.
+    // Otherwise the first directory visited could claim a split post's history.
+    for (const pending of discovery.posts) {
+      for (const image of pending.images) {
+        const owner = postRepository.findByImageId(image.id);
+        if (!owner) continue;
+        ownersByImage.set(image.id, owner.id);
+        const destinations = destinationsByPost.get(owner.id) ?? new Set<string>();
+        destinations.add(pending.sourcePath);
+        destinationsByPost.set(owner.id, destinations);
+        if (
+          owner.source_path !== pending.sourcePath &&
+          !discoveryIncomplete &&
+          findReservedCarouselsOwnerPath(owner.source_path) !== null &&
+          !sourceExists.has(owner.id)
+        ) {
+          // Access failures must abort validation; only confirmed absence permits a rename.
+          sourceExists.set(owner.id, await this.scanTask(() => this.pathExists(resolveLocalPath(context.source, owner.source_path, { scanRoot: context.root, allowMissing: true }))));
+        }
+      }
+    }
+
+    for (const [postId, destinations] of destinationsByPost) {
+      if (destinations.size > 1) {
+        throw new Error(
+          `Cannot safely reconcile post ${postId}: its indexed slides have multiple carousel destinations ` +
+          `(${[...destinations].sort().join(', ')}). Keep its surviving slides together in one carousel directory and scan again.`
+        );
+      }
+    }
+
+    const plans: Array<{ pending: PendingCarouselPost; existingPost: PostRecord | undefined }> = [];
+    for (const pending of discovery.posts) {
+      const imageIds = pending.images.map(image => image.id);
+      const destinationPost = postRepository.findBySourcePath(pending.sourcePath, context.source.id);
+      let existingPost = postRepository.findByExactImageIds(imageIds) ?? destinationPost;
+      if (!existingPost) {
+        const previousPost = postRepository.findByUnambiguousImageMembership(imageIds);
+        if (previousPost && (discoveryIncomplete || sourceExists.get(previousPost.id) === false)) existingPost = previousPost;
+      }
+      if (destinationPost && existingPost && destinationPost.id !== existingPost.id) {
+        throw new Error(
+          `Cannot safely reconcile ${pending.sourcePath}: the destination already belongs to a different indexed post. ` +
+          'Move the renamed carousel to a directory name that has not been indexed and scan again.'
+        );
+      }
+      if (imageIds.some(imageId => {
+        const ownerId = ownersByImage.get(imageId);
+        return ownerId !== undefined && ownerId !== existingPost?.id;
+      })) {
+        throw new Error(
+          `Cannot safely reconcile ${pending.sourcePath}: its slides already belong to a different indexed post. ` +
+          'Keep existing posts separate and use a directory name that has not been indexed for a renamed carousel.'
+        );
+      }
+      const destinationIncomplete = matchesRelativeRoot(pending.sourcePath, unreadableFolderPaths) ||
+        unreadableFolderPaths.some(folderPath => matchesRelativeRoot(folderPath, [pending.sourcePath]));
+      if (destinationIncomplete || (discoveryIncomplete && existingPost && existingPost.source_path !== pending.sourcePath)) {
+        // An unread destination can hide another part of a renamed/split post.
+        // Keep the observed destinations in validation above, but defer transfers.
+        preservedPaths.add(pending.sourcePath);
+        if (existingPost) {
+          preservedPaths.add(existingPost.source_path);
+          deferredPostOwners.set(existingPost.id, existingPost.folder_id);
+        }
+        continue;
+      }
+      plans.push({ pending, existingPost });
+    }
+
+    await this.activeOperation?.checkpoint();
+    for (const { pending, existingPost } of plans) {
+      const firstItem = pending.images[0];
+      const carouselMetadata = pending.metadataFilePath
+        ? await readCompanionMetadata(pending.metadataFilePath)
+        : null;
+      const metadataCaption = carouselMetadata?.caption ?? firstItem.caption ?? null;
+      // A first-slide companion date also defines the carousel's display order
+      // when there is no separate carousel-level date.
+      const metadataTakenAt = carouselMetadata?.takenAt ?? (
+        firstItem.taken_at_source === 'metadata' ? firstItem.taken_at : null
+      );
+      const captionEditedAt = existingPost?.caption_edited_at ? Date.parse(existingPost.caption_edited_at) : 0;
+      const companionMtime = pending.metadataFilePath
+        ? (await fs.stat(pending.metadataFilePath).catch(() => null))?.mtimeMs ?? 0 : 0;
+      const canImportCaption = !existingPost?.caption_edited_at || companionMtime > captionEditedAt;
+      const importedCaptionChanged = !existingPost || existingPost.companion_caption !== metadataCaption;
+      const selectedCaption = importedCaptionChanged && canImportCaption
+        ? metadataCaption : (existingPost ? existingPost.caption : metadataCaption);
+      const effectiveDate = metadataTakenAt ?? firstItem.taken_at;
+      const hadImportedDate = existingPost?.taken_at_source === 'metadata' && metadataTakenAt === null;
+      postRepository.upsertPostWithItems({
+        existingPostId: existingPost?.id,
+        id: !existingPost && pending.images.length === 1 ? firstItem.id : undefined,
+        folderId: pending.folderId,
+        placeId: firstItem.place_id,
+        postType: pending.images.length > 1 ? 'carousel' : 'single',
+        sourcePath: pending.sourcePath,
+        caption: selectedCaption,
+        companionCaption: metadataCaption,
+        clearCaptionEdit: importedCaptionChanged && canImportCaption,
+        takenAt: effectiveDate,
+        takenAtSource: metadataTakenAt !== null ? 'metadata' : firstItem.taken_at_source,
+        sortTimestamp: metadataTakenAt !== null ? metadataTakenAt : (hadImportedDate
+          ? Math.max(...pending.images.map(image => image.sort_timestamp))
+          : (existingPost?.sort_timestamp ?? Math.max(...pending.images.map(image => image.sort_timestamp)))),
+        isDeleted: 0,
+        isTrashed: 0
+      }, pending.images.map((image, index) => ({ imageId: image.id, position: index + 1 })));
+    }
+    const deferredPostIds = new Set(deferredPostOwners.keys());
+    for (const scope of discovery.scopes) {
+      if (matchesRelativeRoot(scope.rootPath, unreadableFolderPaths)) continue;
+      postRepository.softDeleteMissingReservedCarousels(scope.folderId, scope.rootPath, [...scope.activePaths, ...preservedPaths], deferredPostIds);
+    }
+    return { preservedPaths: [...preservedPaths], deferredPostOwners };
   }
 
   private async scanIndexedFolderFiles({
@@ -1728,13 +2250,14 @@ class ScannerService {
     role = 'normal',
     storyOwnerFolderId = null,
     carouselOwnerFolderId = null,
-    folderHadErrors = false
+    folderHadErrors = false,
+    extraMetadataEntries
   }: IndexedFolderScanOptions): Promise<SourceFolderScanResult> {
     const normalizedFolderPath = normalizePath(folderPath);
 
     if (discoveredFiles.length === 0) {
       if (activeRelativePaths.length > 0) {
-        const resolvedFolder = this.resolveFolder(existingFolders, usedSlugs, normalizedFolderPath, {
+        const resolvedFolder = this.resolveFolder(context.source.id, existingFolders, usedSlugs, normalizedFolderPath, {
           role,
           storyOwnerFolderId,
           carouselOwnerFolderId
@@ -1756,10 +2279,10 @@ class ScannerService {
         };
       }
 
-      return this.clearIndexedFolder(normalizedFolderPath, existingFolders);
+      return this.clearIndexedFolder(normalizedFolderPath);
     }
 
-    const resolvedFolder = this.resolveFolder(existingFolders, usedSlugs, normalizedFolderPath, {
+    const resolvedFolder = this.resolveFolder(context.source.id, existingFolders, usedSlugs, normalizedFolderPath, {
       role,
       storyOwnerFolderId,
       carouselOwnerFolderId
@@ -1772,28 +2295,45 @@ class ScannerService {
     let skippedUnchangedRows = 0;
     let usedFolderShortcut = false;
 
-    const folderSignature = createFolderScanSignature(
-      discoveredFiles.map((file) => ({
-        relativePath: file.relativePath,
-        fileSize: file.stats.size,
-        mtimeMs: file.stats.mtimeMs
-      }))
-    );
+    const folderSignature = createFolderScanSignature([
+      ...discoveredFiles.flatMap((file) => [
+        {
+          relativePath: file.relativePath,
+          fileSize: file.stats.size,
+          mtimeMs: file.stats.mtimeMs
+        },
+        ...(file.metadataStats && file.metadataFilePath ? [{
+          relativePath: getRelativeGalleryPath(context.root, file.metadataFilePath),
+          fileSize: file.metadataStats.size,
+          mtimeMs: file.metadataStats.mtimeMs
+        }] : [])
+      ]),
+      ...(extraMetadataEntries ?? [])
+    ]);
     const storedFolderState = folderScanStates.get(normalizedFolderPath);
     const hasCompleteTakenAtMetadata = imageRepository.countMissingTimestampMetadataByFolder(folder.id) === 0;
     const hasCompletePlaybackStrategyMetadata = imageRepository.countMissingPlaybackStrategyByFolder(folder.id) === 0;
+    const needsAvifMetadataRepair = context.avifMetadataRepairPending && discoveredFiles.some(
+      (file) => path.extname(file.relativePath).toLowerCase() === '.avif'
+    );
+    const needsHeicContentRepair = context.heicContentRepairPending && discoveredFiles.some(
+      (file) => HEIC_CONTENT_CHECK_EXTENSIONS.has(path.extname(file.relativePath).toLowerCase())
+        && imageRepository.getByRelativePath(file.relativePath, context.source.id) !== undefined
+    );
     const hasMatchingIndexedFiles =
       discoveredFiles.length > 0 &&
       hasCompleteTakenAtMetadata &&
       hasCompletePlaybackStrategyMetadata &&
       imageRepository.countByFolder(folder.id) === discoveredFiles.length &&
       discoveredFiles.every((file) => {
-        const existingImage = imageRepository.getByRelativePath(file.relativePath);
+        const existingImage = imageRepository.getByRelativePath(file.relativePath, context.source.id);
         return existingImage?.folder_id === folder.id && existingImage.is_deleted === 0;
       });
 
     if (
       !folderHadErrors &&
+      !needsAvifMetadataRepair &&
+      !needsHeicContentRepair &&
       shouldSkipFolderBySignature({
         currentSignature: folderSignature.signature,
         galleryRootChanged: context.galleryRootChanged,
@@ -1827,6 +2367,9 @@ class ScannerService {
     const scanFile = async (file: IndexedFileCandidate) => {
       try {
         const result = await this.processImageFile(folder, file, options, context);
+        if (!result) {
+          return;
+        }
 
         if (result.status === 'new') {
           newFiles += 1;
@@ -1857,7 +2400,7 @@ class ScannerService {
         await errors.add(detail);
         log.error(joinLogParts(['Failed to index media', formatStep('file', file.relativePath), message]));
 
-        if (appConfig.scanMediaErrorMode === 'fail') {
+        if (appConfig.scanMediaErrorMode === 'fail' || error instanceof SourcePathAccessError || (error instanceof HeicError && error.kind !== 'media')) {
           throw new Error(detail);
         }
       } finally {
@@ -1867,19 +2410,15 @@ class ScannerService {
       }
     };
 
-    if (appConfig.scanMediaErrorMode === 'fail') {
-      for (const file of discoveredFiles) {
-        await scanFile(file);
-      }
-    } else {
-      await Promise.all(discoveredFiles.map((file) => discoveryLimit(() => scanFile(file))));
-    }
+    await this.runDiscoveryTasks(discoveredFiles, scanFile);
 
-    const removedFiles = imageRepository.markFolderImagesDeleted(folder.id, activeRelativePaths);
+    const removedFiles = 0;
+    if (!folderHadErrors) context.removals.set(folder.id, activeRelativePaths);
     folderRepository.syncAvatarSelection(folder.id);
 
     if (!folderHadErrors) {
       folderScanStateRepository.upsert({
+        sourceId: context.source.id,
         folderPath: normalizedFolderPath,
         signature: folderSignature.signature,
         fileCount: folderSignature.fileCount,
@@ -1899,7 +2438,8 @@ class ScannerService {
     return {
       folder,
       sourceFolderPath: normalizedFolderPath,
-      discoveredDirectImages: true,
+      // Preserve ownership on media errors, but not for intentionally skipped imports.
+      discoveredDirectImages: folderHadErrors || newFiles + updatedFiles + unchangedFiles > 0,
       wroteFolder: resolvedFolder.wroteFolder,
       scannedFiles: scannedFileCount,
       newFiles,
@@ -1926,11 +2466,15 @@ class ScannerService {
       ])
     );
 
-    const rebuildDerivativeReuseIndex = this.createRebuildDerivativeReuseIndex(imageRepository.listActive());
+    const source = primaryLocalSource();
+    validateLocalPath(appConfig.galleryRoot, source.id, true);
+    if (permanentDeletionService.hasPendingSourceRecovery(source.id)) throw new Error('Resolve pending deletion recovery for the primary gallery first.');
+    const rebuildDerivativeReuseIndex = this.createRebuildDerivativeReuseIndex(imageRepository.listActive(source.id));
     maintenanceRepository.resetLibraryIndex();
     appSettingsRepository.remove(LAST_SUCCESSFUL_GALLERY_ROOT_SETTING_KEY);
 
-    const summary = await this.performFullScan(reason, options, {
+    bindPrimaryRoot(appConfig.galleryRoot);
+    const summary = await this.performFullScan(primaryLocalSource(), reason, options, {
       rebuildDerivativeReuseIndex
     });
     if (summary.status !== 'failed' && summary.status !== 'skipped_unavailable') {
@@ -1941,7 +2485,7 @@ class ScannerService {
   }
 
   private async performThumbnailRebuild(reason: string): Promise<ScanSummary> {
-    if (this.isLibraryRebuildRequired()) {
+    if (this.isLibraryRebuildRequired() && !this.hasEnabledAdditionalSources()) {
       throw new Error(LIBRARY_REBUILD_REQUIRED_MESSAGE);
     }
 
@@ -1971,19 +2515,27 @@ class ScannerService {
     );
 
     try {
-      const indexedImages = imageRepository.listActive();
+      const healthyIds = new Set(listLocalSources().filter(source => {
+        if (!source.enabled || this.isLibraryRebuildRequired(source.id) || source.status === 'empty_review') return false;
+        try { checkLocalSourceDirectory(source); return true; } catch { return false; }
+      }).map(source => source.id));
+      const indexedImages = imageRepository.listActive().filter(image => healthyIds.has(image.source_id));
       const indexedFolders = new Set(
         indexedImages
           .map((image) => getSourceFolderPathFromRelativePath(image.relative_path))
           .filter((folderPath): folderPath is string => Boolean(folderPath))
       );
       const derivativeJobs: DerivativeJob[] = indexedImages.map((image) => ({
-        absolutePath: resolveOriginalPath(image.relative_path),
+        sourceId: image.source_id,
+        heic: isHeicImage(image),
+        absolutePath: resolveOriginalPath(image.relative_path, image.source_id, true),
         relativePath: image.relative_path,
+        folderId: image.folder_id,
         thumbnailPath: image.thumbnail_path,
         previewPath: image.preview_path,
         force: true,
-        kind: 'thumbnail'
+        kind: 'thumbnail',
+        videoPlaybackSource: null
       }));
 
       summary.scanned_files = indexedImages.length;
@@ -2002,7 +2554,7 @@ class ScannerService {
         currentFolder: null
       });
 
-      await this.clearThumbnailCache();
+      if (listLocalSources().length === 1 && indexedImages.length === imageRepository.listActive().length) await this.clearThumbnailCache();
       derivativeSummary = await this.processDerivativeJobs(derivativeJobs, errors);
     } catch (error) {
       summary.status = 'failed';
@@ -2030,14 +2582,15 @@ class ScannerService {
   }
 
   private async performFullScan(
+    source: LocalSource,
     reason: string,
     options: FullScanOptions,
-    contextOptions: FullScanContextOptions = {}
+    contextOptions: FullScanContextOptions & { confirmEmpty?: boolean } = {}
   ): Promise<ScanSummary> {
-    const runId = scanRunRepository.start();
+    const runId = scanRunRepository.start(source.id);
     const summary = createEmptySummary();
-    const errors = new ScanErrorCollector(runId, reason);
-    const warnings = new ScanErrorCollector(runId, reason, 'warning');
+    const errors = new ScanErrorCollector(runId, reason, 'error', source.config.rootPath);
+    const warnings = new ScanErrorCollector(runId, reason, 'warning', source.config.rootPath);
     const derivativeJobs = new Map<string, DerivativeJob>();
     const metrics: FullScanMetrics = {
       folderShortcutHits: 0,
@@ -2061,16 +2614,47 @@ class ScannerService {
       queuedJobs: 0
     };
     const scanStartedAt = performance.now();
-    const currentGalleryRoot = normalizePath(appConfig.galleryRoot);
-    const storedGalleryRoot = appSettingsRepository.get(LAST_SUCCESSFUL_GALLERY_ROOT_SETTING_KEY);
-    const normalizedStoredGalleryRoot = storedGalleryRoot ? normalizePath(storedGalleryRoot) : null;
-    const hasStoredGalleryRoot = normalizedStoredGalleryRoot !== null;
-    const galleryRootChanged = normalizedStoredGalleryRoot !== currentGalleryRoot;
-    const avifMetadataRepairPending = this.isAvifMetadataRepairPending();
+    const isPrimary = source.managed_by === 'environment';
+    const currentGalleryRoot = normalizePath(source.config.rootPath);
+    const storedGalleryRoot = isPrimary ? appSettingsRepository.get(LAST_SUCCESSFUL_GALLERY_ROOT_SETTING_KEY) : source.last_success ? source.config.rootPath : null;
+    const hasStoredGalleryRoot = storedGalleryRoot !== null;
+    const galleryRootChanged = isPrimary && storedGalleryRoot !== currentGalleryRoot;
+    const avifMetadataRepairPending = isPrimary && this.isAvifMetadataRepairPending();
+    const heicContentRepairPending = appSettingsRepository.get(this.heicContentRepairKey(source.id)) !== CURRENT_HEIC_CONTENT_REPAIR_VERSION;
+    let checkedRoot: string;
+    try {
+      if (isPrimary && currentGalleryRoot !== normalizePath(appConfig.galleryRoot)) {
+        const relocation = libraryRelocationService.validateCurrentGalleryRoot();
+        if (relocation.status === 'failed') {
+          this.markLibraryRebuildRequired(currentGalleryRoot);
+          throw new LocalPathError(LIBRARY_REBUILD_REQUIRED_MESSAGE, 'relocation_required');
+        }
+        if (permanentDeletionService.hasPendingSourceRecovery(source.id)) throw new LocalPathError('Resolve pending deletion recovery for the primary gallery first.', 'relocation_required');
+        bindPrimaryRoot(appConfig.galleryRoot);
+        appSettingsRepository.set(LAST_SUCCESSFUL_GALLERY_ROOT_SETTING_KEY, normalizePath(appConfig.galleryRoot));
+        this.clearLibraryRebuildRequirement();
+        source = primaryLocalSource();
+      }
+      checkedRoot = checkLocalSourceDirectory(source);
+      validateLocalPath(source.config.rootPath, source.id, isPrimary);
+    } catch (error) {
+      summary.status = 'skipped_unavailable';
+      summary.error_text = error instanceof Error ? error.message : 'Source unavailable.';
+      this.updateLocalSourceAfterScan(source, summary, error instanceof LocalPathError && error.code === 'relocation_required' ? 'relocation_required' : 'unavailable');
+      this.finishRun(runId, summary);
+      this.finishProgress();
+      return summary;
+    }
+
     const imageProcessingContext: ImageProcessingContext = {
+      source,
+      heicImportEnabled: getHeicImportSetting().enabled,
+      root: checkedRoot,
+      removals: new Map(),
       galleryRootChanged,
       hasStoredGalleryRoot,
       avifMetadataRepairPending,
+      heicContentRepairPending,
       moveReconciliationEnabled: false,
       claimedMoveImageIds: new Set<number>(),
       rebuildDerivativeReuseIndex: contextOptions.rebuildDerivativeReuseIndex
@@ -2078,11 +2662,13 @@ class ScannerService {
     const treatStoriesAsFolders = this.shouldTreatStoriesAsFolders();
     const treatCarouselsAsFolders = this.shouldTreatCarouselsAsFolders();
     const excludedFolderRules = this.getEffectiveExcludedFolderRules();
+    let sharedPreviewFolderIds = listFolderIdsRequiringSharedPreviews();
 
     if (!storageService.refreshAvailability().libraryAvailable) {
       return this.finishUnavailableRun(runId, reason);
     }
 
+    this.runningSourceId = source.id;
     this.beginProgress(reason, runId);
     log.info(
       joinLogParts([
@@ -2092,6 +2678,7 @@ class ScannerService {
         formatStep('root-changed', formatToggle(galleryRootChanged)),
         formatStep('stored-root', formatToggle(hasStoredGalleryRoot)),
         formatStep('avif-repair', formatToggle(avifMetadataRepairPending)),
+        formatStep('heic-content-repair', formatToggle(heicContentRepairPending)),
         formatStep('media-errors', appConfig.scanMediaErrorMode),
         formatStep('stories-as-folders', formatToggle(treatStoriesAsFolders)),
         formatStep('carousels-as-folders', formatToggle(treatCarouselsAsFolders)),
@@ -2104,9 +2691,18 @@ class ScannerService {
       ])
     );
 
+    let sourceStatus: string | undefined;
+    let discoveryComplete = false;
+    const operation = this.activeOperation;
+    const repairKey = this.repairSettingKey(source.id);
+    const eager = appConfig.derivativeMode !== 'lazy';
+    if (eager && appSettingsRepository.get(repairKey) === '1') {
+      options = { ...options, repairUnchangedDerivatives: true };
+    }
     try {
+      if (eager) appSettingsRepository.set(repairKey, '1');
       const migrationPending = !derivativeMigrationService.isMigrationComplete();
-      const requiresDerivativeMigration = options.allowDerivativeMigration && migrationPending;
+      const requiresDerivativeMigration = isPrimary && options.allowDerivativeMigration && migrationPending;
       if (requiresDerivativeMigration) {
         this.setProgress({
           phase: 'migration',
@@ -2156,6 +2752,7 @@ class ScannerService {
       };
       if (requiresDerivativeMigration) {
         migrationSummary = await derivativeMigrationService.ensureMigrated({
+          sharedPreviewFolderIds,
           onProgress: (progress) => {
             this.updateMigrationProgress(progress);
           },
@@ -2177,27 +2774,27 @@ class ScannerService {
         });
         this.logProgress('phase');
       }
+      if (operation && reason !== 'rebuild' && !requiresDerivativeMigration) operation.controllable = true;
       imageProcessingContext.moveReconciliationEnabled =
         !galleryRootChanged && migrationSummary.complete && derivativeMigrationService.isMigrationComplete();
 
-      const existingFolders = folderRepository.getAll();
-      if (treatCarouselsAsFolders) {
-        postRepository.softDeleteReservedCarouselsForLegacyMode();
-      }
-      if (galleryRootChanged && normalizedStoredGalleryRoot && existingFolders.length > 0) {
-        this.markLibraryRebuildRequired(normalizedStoredGalleryRoot);
-        log.info(
-          joinLogParts([
-            'Gallery root changed',
-            formatStep('previous', normalizedStoredGalleryRoot),
-            formatStep('current', currentGalleryRoot)
-          ])
-        );
+      const existingFolders = folderRepository.getAll(source.id);
+      const indexedFolderPaths = new Set(existingFolders.map(folder => folder.folder_path));
+      if (!treatCarouselsAsFolders && !galleryRootChanged) {
+        const index: NonNullable<ImageProcessingContext['carouselSourceIndex']> = new Map();
+        // Keep original identities even if another folder is processed before the destination.
+        for (const image of postRepository.listCarouselSourceImages(source.id)) {
+          const signature = createReusableDerivativeSignature(image.fileSize, image.mtimeMs, image.extension);
+          const candidates = index.get(signature) ?? [];
+          candidates.push(image);
+          index.set(signature, candidates);
+        }
+        imageProcessingContext.carouselSourceIndex = index;
       }
       const folderScanStates = new Map(
-        folderScanStateRepository.getAll().map((state) => [normalizePath(state.folder_path), state])
+        folderScanStateRepository.getAll(source.id).map((state) => [normalizePath(state.folder_path), state])
       );
-      const usedSlugs = new Set(existingFolders.map((folder) => folder.slug));
+      const usedSlugs = new Set(folderRepository.listSlugs());
       const activeFolderPaths = new Set<string>();
       const discoveredFolderIds = new Set<number>();
       const discoveryStartedAt = performance.now();
@@ -2244,7 +2841,18 @@ class ScannerService {
         }
       };
 
-      await this.walkMediaSourceFolders(appConfig.galleryRoot, async (sourceFolder) => {
+      const carouselDiscovery: CarouselDiscovery = { posts: [], scopes: [] };
+      const unreadableFolderPaths: string[] = [];
+      const onUnreadableFolder: UnreadableFolderHandler = async (relativePath, error) => {
+        unreadableFolderPaths.push(relativePath);
+        const failedPath = getRelativeGalleryPath(checkedRoot, error.directoryPath);
+        const detail = formatScanError(failedPath, `${error.message}. Indexed content in ${relativePath} was preserved.`, {
+          sourcePath: error.directoryPath
+        });
+        await errors.add(detail);
+        log.error('Skipped unreadable gallery subtree', detail);
+      };
+      await this.walkMediaSourceFolders(imageProcessingContext, checkedRoot, async (sourceFolder) => {
         discoveredSourceFolders += 1;
         const result = await this.scanSourceFolder(
           sourceFolder,
@@ -2270,7 +2878,8 @@ class ScannerService {
             errors,
             options,
             imageProcessingContext,
-            excludedFolderRules
+            excludedFolderRules,
+            onUnreadableFolder
           );
 
           for (const storyResult of storyResults) {
@@ -2290,7 +2899,9 @@ class ScannerService {
             warnings,
             options,
             imageProcessingContext,
-            excludedFolderRules
+            carouselDiscovery,
+            excludedFolderRules,
+            onUnreadableFolder
           );
           const ownerFolder = carouselScan.ownerFolder ?? result.folder;
           const carouselResults = carouselScan.results;
@@ -2310,7 +2921,48 @@ class ScannerService {
           processedFolders: this.progress.processedFolders + 1
         });
         this.logProgress('folder');
-      }, null, treatStoriesAsFolders, treatCarouselsAsFolders, excludedFolderRules);
+        return result.discoveredDirectImages;
+      }, onUnreadableFolder, null, treatStoriesAsFolders, treatCarouselsAsFolders, excludedFolderRules, (excluded, exact) => {
+        if (indexedFolderPaths.has(excluded) || (!exact && [...indexedFolderPaths].some(folderPath => folderPath.startsWith(excluded + '/')))) {
+          imageProcessingContext.intentionalExclusion = true;
+        }
+      });
+
+      await operation?.checkpoint();
+      checkLocalSourceDirectory(source);
+      const emptyRequiresReview = summary.scanned_files === 0 && !contextOptions.confirmEmpty &&
+        !imageProcessingContext.intentionalExclusion &&
+        (source.asset_count > 0 || imageRepository.hasIndexedAssets(source.id));
+      if (emptyRequiresReview) throw new LocalPathError('The indexed location appears empty. Confirm before applying the empty scan.', 'empty_review');
+      if (treatCarouselsAsFolders) postRepository.softDeleteReservedCarouselsForLegacyMode(source.id, unreadableFolderPaths);
+      const { preservedPaths, deferredPostOwners } = await this.reconcileCarouselPosts(carouselDiscovery, imageProcessingContext, unreadableFolderPaths);
+      discoveryComplete = unreadableFolderPaths.length === 0;
+
+      // Preserve unreadable scopes and deferred carousel history, including owners
+      // with no readable direct media or carousel siblings in this run.
+      if (preservedPaths.length > 0 || deferredPostOwners.size > 0) {
+        const folders = folderRepository.getAll(source.id);
+        // A normal post's source path is a file, so preserve its owner by ID.
+        const preservedOwners = new Set(deferredPostOwners.values());
+        for (const folder of folders) {
+          if (!matchesRelativeRoot(folder.folder_path, preservedPaths)) continue;
+          imageProcessingContext.removals.delete(folder.id);
+          discoveredFolderIds.add(folder.id);
+          activeFolderPaths.add(folder.folder_path);
+          if (folder.carousel_owner_folder_id !== null) preservedOwners.add(folder.carousel_owner_folder_id);
+          if (folder.story_owner_folder_id !== null) preservedOwners.add(folder.story_owner_folder_id);
+        }
+        for (const folder of folders) {
+          if (!preservedOwners.has(folder.id)) continue;
+          if (!discoveredFolderIds.has(folder.id) && imageRepository.countByFolder(folder.id) > 0) {
+            imageProcessingContext.removals.set(folder.id, []);
+          }
+          discoveredFolderIds.add(folder.id);
+          activeFolderPaths.add(folder.folder_path);
+        }
+      }
+      await operation?.checkpoint();
+      summary.removed_files += this.applyPendingRemovals(imageProcessingContext);
 
       for (const folder of existingFolders) {
         if (!discoveredFolderIds.has(folder.id)) {
@@ -2319,12 +2971,13 @@ class ScannerService {
         }
       }
 
-      postRepository.syncRepresentativePlaces();
+      postRepository.syncRepresentativePlaces(source.id);
 
-      metrics.removedFolderStateRows = folderScanStateRepository.deleteMissing([...activeFolderPaths]);
+      metrics.removedFolderStateRows = folderScanStateRepository.deleteMissing([...activeFolderPaths], source.id);
 
       metrics.discoveryDurationMs = elapsedMilliseconds(discoveryStartedAt);
       metrics.derivativeJobsQueued = derivativeJobs.size;
+      sharedPreviewFolderIds = listFolderIdsRequiringSharedPreviews();
 
       log.table('Discovery complete', [
         ['Folders', discoveredSourceFolders],
@@ -2337,37 +2990,52 @@ class ScannerService {
         ['Duration', formatDuration(metrics.discoveryDurationMs)]
       ]);
 
-      derivativeSummary = await this.processDerivativeJobs([...derivativeJobs.values()], errors);
+      derivativeSummary = await this.processDerivativeJobs([...derivativeJobs.values()], errors, sharedPreviewFolderIds, checkedRoot);
 
-      if (summary.status !== 'failed' && !errors.hasErrors && derivativeMigrationService.isMigrationComplete()) {
+      // Cleanup operates on a fully discovered source and runs to completion.
+      await operation?.sealControls();
+
+      if (isPrimary && summary.status !== 'failed' && !errors.hasErrors && derivativeMigrationService.isMigrationComplete()) {
         await derivativeMigrationService.cleanupStaleDerivatives();
       }
     } catch (error) {
-      summary.status = 'failed';
-      summary.error_text = error instanceof Error ? error.message : String(error);
-      log.error('Full scan failed', summary.error_text);
+      if (error instanceof ScanCancelledError || operation?.state === 'cancelling') {
+        summary.status = 'cancelled';
+      } else {
+        summary.status = 'failed';
+        if (error instanceof LocalPathError && error.code === 'empty_review') sourceStatus = 'empty_review';
+        else if (error instanceof LocalPathError || ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) sourceStatus = 'unavailable';
+        summary.error_text = error instanceof Error ? error.message : String(error);
+        log.error('Full scan failed', summary.error_text);
+      }
     }
 
+    if (operation) operation.controllable = false;
     await this.applyScanErrors(summary, errors);
     await this.applyScanWarnings(summary, warnings);
 
-    if (summary.status !== 'failed') {
+    if (isPrimary && (summary.status === 'completed' || summary.status === 'completed_with_errors')) {
       appSettingsRepository.setMany([
         {
           key: LAST_SUCCESSFUL_GALLERY_ROOT_SETTING_KEY,
-          value: currentGalleryRoot
+          value: normalizePath(source.config.rootPath)
         },
-        {
+        ...(discoveryComplete ? [{
           key: CAROUSELS_APPLIED_MODE_SETTING_KEY,
           value: serializeTreatCarouselsAsFoldersSetting(treatCarouselsAsFolders)
-        }
+        }] : [])
       ]);
     }
 
     if (summary.status === 'completed' && avifMetadataRepairPending) {
       this.markAvifMetadataRepairComplete();
     }
+    if (summary.status === 'completed' && heicContentRepairPending) {
+      appSettingsRepository.set(this.heicContentRepairKey(source.id), CURRENT_HEIC_CONTENT_REPAIR_VERSION);
+    }
 
+    if (summary.status === 'completed' && eager) appSettingsRepository.remove(repairKey);
+    this.updateLocalSourceAfterScan(source, summary, sourceStatus);
     this.finishRun(runId, summary);
     log.table(`Finished full scan (${reason})`, [
       ['Status', summary.status],
@@ -2384,10 +3052,10 @@ class ScannerService {
     return summary;
   }
 
-  private async performIncrementalScan(relativePaths: string[], reason: string): Promise<ScanSummary> {
-    const runId = scanRunRepository.start();
+  private async performIncrementalScan(source: LocalSource, relativePaths: string[], reason: string): Promise<ScanSummary> {
+    const runId = scanRunRepository.start(source.id);
     const summary = createEmptySummary();
-    const errors = new ScanErrorCollector(runId, reason);
+    const errors = new ScanErrorCollector(runId, reason, 'error', source.config.rootPath);
     const derivativeJobs = new Map<string, DerivativeJob>();
     let fallbackReason: string | null = null;
 
@@ -2395,6 +3063,14 @@ class ScannerService {
       return this.finishUnavailableRun(runId, reason);
     }
 
+    let root: string;
+    const repairKey = this.repairSettingKey(source.id);
+    const eager = appConfig.derivativeMode !== 'lazy';
+    try { root = checkLocalSourceDirectory(source); } catch {
+      this.finishRun(runId, { ...summary, status: 'failed', error_text: 'Cannot access this location.' });
+      return this.performFullScan(source, reason, resolveFullScanOptions({ allowDerivativeMigration: false }));
+    }
+    const discoveryContext = { source, heicImportEnabled: getHeicImportSetting().enabled };
     const normalizedPaths = [...new Set(relativePaths.map((value) => normalizePath(value)).filter(Boolean))];
     const impactedSourceFolders = new Set<string>();
     const treatStoriesAsFolders = this.shouldTreatStoriesAsFolders();
@@ -2405,11 +3081,12 @@ class ScannerService {
         continue;
       }
 
-      if (this.isManagedGalleryPath(relativePath)) {
+      if (this.isManagedGalleryPath(relativePath, source)) {
         continue;
       }
 
-      if (!isSupportedMediaFile(path.basename(relativePath))) {
+      if (!isDiscoverableMediaFile(relativePath, discoveryContext) &&
+          !isSupportedMetadataExtension(path.extname(relativePath))) {
         continue;
       }
 
@@ -2419,13 +3096,17 @@ class ScannerService {
         continue;
       }
 
-      if (!treatStoriesAsFolders && findReservedStoriesOwnerPath(relativePath)) {
+      if (findReservedStoriesOwnerPath(relativePath) && (
+        !treatStoriesAsFolders || isSupportedMetadataExtension(path.extname(relativePath))
+      )) {
         fallbackReason = `${reason}:fallback`;
         break;
       }
 
       const treatCarouselsAsFolders = this.shouldTreatCarouselsAsFolders();
-      if (!treatCarouselsAsFolders && findReservedCarouselsOwnerPath(relativePath)) {
+      if (findReservedCarouselsOwnerPath(relativePath) && (
+        !treatCarouselsAsFolders || isSupportedMetadataExtension(path.extname(relativePath))
+      )) {
         fallbackReason = `${reason}:fallback`;
         break;
       }
@@ -2438,6 +3119,7 @@ class ScannerService {
       impactedSourceFolders.add(sourceFolderPath);
     }
 
+    this.runningSourceId = source.id;
     this.beginProgress(reason, runId);
     this.setProgress({
       discoveredFolders: impactedSourceFolders.size,
@@ -2453,16 +3135,29 @@ class ScannerService {
       ])
     );
 
+    const operation = this.activeOperation;
+    const repairPending = eager && appSettingsRepository.get(repairKey) === '1';
+    if (repairPending) {
+      this.finishRun(runId, summary);
+      return this.performFullScan(source, reason, resolveFullScanOptions({ allowDerivativeMigration: false }));
+    }
+    if (eager) appSettingsRepository.set(repairKey, '1');
+    if (operation) operation.controllable = true;
+
     try {
-      const existingFolders = folderRepository.getAll();
-      const usedSlugs = new Set(existingFolders.map((folder) => folder.slug));
+      const existingFolders = folderRepository.getAll(source.id);
+      const usedSlugs = new Set(folderRepository.listSlugs());
       const folderScanStates = new Map(
-        folderScanStateRepository.getAll().map((state) => [normalizePath(state.folder_path), state])
+        folderScanStateRepository.getAll(source.id).map((state) => [normalizePath(state.folder_path), state])
       );
       const imageProcessingContext: ImageProcessingContext = {
+        ...discoveryContext,
+        root,
+        removals: new Map(),
         galleryRootChanged: false,
         hasStoredGalleryRoot: appSettingsRepository.get(LAST_SUCCESSFUL_GALLERY_ROOT_SETTING_KEY) !== null,
         avifMetadataRepairPending: false,
+        heicContentRepairPending: false,
         moveReconciliationEnabled: false,
         claimedMoveImageIds: new Set<number>()
       };
@@ -2472,9 +3167,14 @@ class ScannerService {
       });
 
       for (const sourceFolderPath of impactedSourceFolders) {
+        if (await this.scanTask(() => hasAncestorExclusionMarker(root, sourceFolderPath)) !== false) {
+          fallbackReason = `${reason}:fallback`;
+          break;
+        }
+
         const result = await this.scanSourceFolder(
           {
-            absolutePath: path.join(appConfig.galleryRoot, sourceFolderPath),
+            absolutePath: path.join(root, sourceFolderPath),
             relativePath: sourceFolderPath
           },
           existingFolders,
@@ -2486,6 +3186,10 @@ class ScannerService {
           imageProcessingContext
         );
 
+        if (!result.discoveredDirectImages) {
+          fallbackReason = `${reason}:fallback`;
+          break;
+        }
         summary.scanned_files += result.scannedFiles;
         summary.new_files += result.newFiles;
         summary.updated_files += result.updatedFiles;
@@ -2497,18 +3201,32 @@ class ScannerService {
         this.logProgress('folder');
       }
 
+      await operation?.checkpoint();
       if (fallbackReason === null) {
-        postRepository.syncRepresentativePlaces();
-        await this.processDerivativeJobs([...derivativeJobs.values()], errors);
+        checkLocalSourceDirectory(source);
+        summary.removed_files += this.applyPendingRemovals(imageProcessingContext);
+        postRepository.syncRepresentativePlaces(source.id);
+        await this.processDerivativeJobs([...derivativeJobs.values()], errors, undefined, root);
       }
+      await operation?.sealControls();
     } catch (error) {
-      summary.status = 'failed';
-      summary.error_text = error instanceof Error ? error.message : String(error);
-      log.error('Incremental scan failed', summary.error_text);
+      if (error instanceof ScanCancelledError || operation?.state === 'cancelling') {
+        summary.status = 'cancelled';
+        fallbackReason = null;
+      } else {
+        summary.status = 'failed';
+        summary.error_text = error instanceof Error ? error.message : String(error);
+        log.error('Incremental scan failed', summary.error_text);
+      }
     }
 
+    if (operation) operation.controllable = false;
     await this.applyScanErrors(summary, errors);
 
+    if (!fallbackReason) {
+      if (summary.status === 'completed' && eager) appSettingsRepository.remove(repairKey);
+      this.updateLocalSourceAfterScan(source, summary);
+    }
     this.finishRun(runId, summary);
     log.table(`Finished incremental scan (${reason})`, [
       ['Status', summary.status],
@@ -2521,6 +3239,7 @@ class ScannerService {
 
     if (fallbackReason) {
       return this.performFullScan(
+        source,
         fallbackReason,
         resolveFullScanOptions({
           allowDerivativeMigration: false
@@ -2529,6 +3248,15 @@ class ScannerService {
     }
 
     return summary;
+  }
+
+  private applyPendingRemovals(context: ImageProcessingContext): number {
+    let removed = 0;
+    for (const [folderId, paths] of context.removals) {
+      removed += imageRepository.markFolderImagesDeleted(folderId, paths);
+      folderRepository.syncAvatarSelection(folderId);
+    }
+    return removed;
   }
 
   private queueDerivativeJob(queue: Map<string, DerivativeJob>, job: DerivativeJob): void {
@@ -2546,7 +3274,12 @@ class ScannerService {
     });
   }
 
-  private async processDerivativeJobs(jobs: DerivativeJob[], errors: ScanErrorCollector): Promise<DerivativeProcessingSummary> {
+  private async processDerivativeJobs(
+    jobs: DerivativeJob[],
+    errors: ScanErrorCollector,
+    sharedPreviewFolderIds = listFolderIdsRequiringSharedPreviews(),
+    scanRoot?: string
+  ): Promise<DerivativeProcessingSummary> {
     const startedAt = performance.now();
     let generatedThumbnails = 0;
     let generatedPreviews = 0;
@@ -2596,9 +3329,20 @@ class ScannerService {
           currentFolder: getSourceFolderPathFromRelativePath(job.relativePath)
         });
 
+        const indexedHeic = isHeicJob(job)
+          ? imageRepository.getByRelativePath(job.relativePath, job.sourceId)
+          : undefined;
+        if (isHeicJob(job) && !indexedHeic) {
+          throw new HeicError('stale', 'The indexed HEIC image is no longer available.');
+        }
+        const heicSource = indexedHeic
+          ? indexedHeicSource(indexedHeic, job.absolutePath, { scanRoot, allowTrashed: true })
+          : undefined;
+
         if (job.kind === 'thumbnail') {
           const thumbnail = await generateThumbnailDerivative(job.absolutePath, job.relativePath, job.force, {
-            thumbnailPath: job.thumbnailPath
+            thumbnailPath: job.thumbnailPath,
+            ...(heicSource ? { heicSource } : {})
           });
 
           if (thumbnail.generatedThumbnail) {
@@ -2608,9 +3352,15 @@ class ScannerService {
             });
           }
         } else {
+          const previewRequired =
+            job.videoPlaybackSource !== 'original' || sharedPreviewFolderIds.has(job.folderId);
           const derivatives = await generateDerivatives(job.absolutePath, job.relativePath, job.force, {
             thumbnailPath: job.thumbnailPath,
-            previewPath: job.previewPath
+            previewPath: job.previewPath,
+            ...(heicSource ? { heicSource, inspectedHeicMetadata: job.inspectedHeicMetadata } : {}),
+            ...(job.videoPlaybackSource
+              ? { videoPreviewPolicy: previewRequired ? 'required' as const : 'skip' as const }
+              : {})
           });
 
           if (derivatives.generatedThumbnail) {
@@ -2635,7 +3385,7 @@ class ScannerService {
         await errors.add(detail);
         log.error(joinLogParts(['Derivative generation failed', formatStep('file', job.relativePath), message]));
 
-        if (appConfig.scanMediaErrorMode === 'fail') {
+        if (appConfig.scanMediaErrorMode === 'fail' || (error instanceof HeicError && error.kind !== 'media')) {
           throw new Error(detail);
         }
       } finally {
@@ -2647,10 +3397,39 @@ class ScannerService {
 
     if (appConfig.scanMediaErrorMode === 'fail') {
       for (const job of jobs) {
-        await processJob(job);
+        await this.scanTask(() => isHeicJob(job)
+          ? processJob(job)
+          : derivativeWorkLimit(() => processJob(job)));
       }
     } else {
-      await Promise.all(jobs.map((job) => derivativeLimit(() => processJob(job))));
+      const regularJobs: DerivativeJob[] = [];
+      const heicJobs: DerivativeJob[] = [];
+      for (const job of jobs) (isHeicJob(job) ? heicJobs : regularJobs).push(job);
+
+      // Pull one job per runner. An entire scan in the shared limiter would
+      // make HEIC admission and on-demand work wait behind the scan backlog.
+      let failure: unknown;
+      const drainJobs = async (queue: Iterator<DerivativeJob>, run: typeof processJob) => {
+        for (let next = queue.next(); !next.done; next = queue.next()) {
+          try {
+            await this.scanTask(() => run(next.value));
+          } catch (error) {
+            if (error instanceof ScanCancelledError) return;
+            failure ??= error;
+          }
+        }
+      };
+      const heicIterator = heicJobs.values();
+      const regularIterator = regularJobs.values();
+      const workers = [
+        ...Array.from({ length: Math.min(heicJobs.length, appConfig.heicDecodeConcurrency) },
+          () => drainJobs(heicIterator, processJob)),
+        ...Array.from({ length: Math.min(regularJobs.length, appConfig.scanDerivativeConcurrency) },
+          () => drainJobs(regularIterator, job => derivativeWorkLimit(() => processJob(job))))
+      ];
+      await Promise.all(workers);
+      await this.activeOperation?.checkpoint();
+      if (failure) throw failure;
     }
 
     const summary = {
@@ -2671,6 +3450,7 @@ class ScannerService {
   }
 
   private resolveFolder(
+    sourceId: number,
     existingFolders: FolderRecord[],
     usedSlugs: Set<string>,
     sourceFolderPath: string,
@@ -2689,8 +3469,10 @@ class ScannerService {
       usedSlugs.delete(existingByFolder.slug);
     }
 
-    const slug = resolveUniqueSlug(normalizedFolderPath, usedSlugs, slugifyFolderPath);
+    const slug = existingByFolder?.slug ?? resolveUniqueSlug(normalizedFolderPath, usedSlugs, slugifyFolderPath);
+    usedSlugs.add(slug);
     const saved = folderRepository.save({
+      sourceId,
       slug,
       name: folderName,
       folderPath: normalizedFolderPath,
@@ -2720,8 +3502,10 @@ class ScannerService {
     try {
       await fs.access(targetPath);
       return true;
-    } catch {
-      return false;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+      throw new SourcePathAccessError(targetPath, error);
     }
   }
 
@@ -2801,7 +3585,7 @@ class ScannerService {
     }
 
     const candidates = imageRepository
-      .listMoveCandidates(file.stats.size, file.stats.mtimeMs, extension)
+      .listMoveCandidates(file.stats.size, file.stats.mtimeMs, extension, context.source.id)
       .filter((candidate) => candidate.relative_path !== file.relativePath && !context.claimedMoveImageIds.has(candidate.id));
 
     if (candidates.length === 0) {
@@ -2810,14 +3594,14 @@ class ScannerService {
 
     const missingCandidates: ImageRecord[] = [];
     for (const candidate of candidates) {
-      let candidatePath: string | null = null;
+      let candidatePath: string;
       try {
-        candidatePath = resolveOriginalPath(candidate.relative_path);
+        candidatePath = resolveLocalPath(context.source, candidate.relative_path, { scanRoot: context.root, allowMissing: true });
       } catch {
-        candidatePath = null;
+        continue;
       }
 
-      if (!candidatePath || !(await this.pathExists(candidatePath))) {
+      if (!(await this.pathExists(candidatePath))) {
         missingCandidates.push(candidate);
       }
     }
@@ -2845,32 +3629,72 @@ class ScannerService {
   private async processImageFile(
     folder: FolderRecord,
     file: IndexedFileCandidate,
-    options: FullScanOptions = resolveFullScanOptions(),
-    context: ImageProcessingContext = {
-      galleryRootChanged: false,
-      hasStoredGalleryRoot: false,
-      avifMetadataRepairPending: false,
-      moveReconciliationEnabled: false,
-      claimedMoveImageIds: new Set<number>()
-    }
-  ): Promise<ProcessedFileSummary> {
+    options: FullScanOptions,
+    context: ImageProcessingContext
+  ): Promise<ProcessedFileSummary | null> {
+    const companionMetadata = file.metadataFilePath
+      ? await readCompanionMetadata(file.metadataFilePath)
+      : null;
+    const companionCaption = companionMetadata?.caption ?? null;
+    const companionTakenAt = companionMetadata?.takenAt ?? null;
     const fingerprint = createFingerprint(file.relativePath, file.stats.size, file.stats.mtimeMs);
     const extension = path.extname(file.absolutePath).toLowerCase();
     const mediaType = getMediaTypeFromExtension(extension);
-    const existingByPath = imageRepository.getByRelativePath(file.relativePath);
+    const existingByPath = imageRepository.getByRelativePath(file.relativePath, context.source.id);
+    // Recheck unchanged JPEG-extension rows once after upgrading, as older
+    // scans could have saved actual HEIC files under image/jpeg.
+    const contentHeic = HEIC_CONTENT_CHECK_EXTENSIONS.has(extension) && (
+      existingByPath?.checksum_or_fingerprint === fingerprint && !context.heicContentRepairPending
+        ? isHeicMimeType(existingByPath.mime_type)
+        : await hasHeicContent(file.absolutePath)
+    );
     const moveCandidate = existingByPath ? undefined : await this.findMoveCandidate(file, extension, context);
     const rebuildDerivativeReuseCandidate = existingByPath || moveCandidate
       ? undefined
       : this.findRebuildDerivativeReuseCandidate(file, extension, context);
+    if (
+      (contentHeic || isHeicFile(file.relativePath))
+      && !context.heicImportEnabled
+      && !existingByPath
+      && !moveCandidate
+      && !rebuildDerivativeReuseCandidate
+    ) {
+      // Same rule as discovery applies to `.heic` files: with HEIC imports off,
+      // new HEIC files are not indexed, and indexed ones stay available.
+      return null;
+    }
+    const localHeic = isHeicFile(file.relativePath) || contentHeic;
+    const mimeType = contentHeic ? 'image/heic' : getMimeTypeFromExtension(extension);
+    const metadataOptions = {
+      fileSize: file.stats.size,
+      ...(localHeic ? {
+        heicSource: heicScanSource(context.source, context.root, file.relativePath, file.absolutePath, fingerprint)
+      } : {})
+    };
     const existing = existingByPath ?? moveCandidate ?? rebuildDerivativeReuseCandidate;
+    const existingPost = existing ? postRepository.findByImageId(existing.id) : undefined;
+    const manualCaptionTime = existingPost?.caption_edited_at ? Date.parse(existingPost.caption_edited_at) : 0;
+    const companionChangedAfterManualEdit = (file.metadataStats?.mtimeMs ?? 0) > manualCaptionTime;
+    const canReplaceCaption = !existingPost?.caption_edited_at || companionChangedAfterManualEdit;
+    const previousImportedCaption = existing?.companion_caption ?? null;
+    const captionWasImported = !existingPost?.caption_edited_at && (
+      existingPost?.caption === previousImportedCaption ||
+      (previousImportedCaption === null && existingPost?.caption === existing?.caption)
+    );
+    const captionRemoved = previousImportedCaption !== null && companionCaption === null;
+    const captionToImport = (companionCaption !== previousImportedCaption || captionRemoved) &&
+      (canReplaceCaption || captionWasImported)
+      ? companionCaption : undefined;
+    const streamingVideo = mediaType === 'video' &&
+      ((existingByPath ?? moveCandidate)?.video_delivery_policy ?? appConfig.videoDeliveryMode) === 'streaming';
     const canReuseDerivativeFiles = Boolean(moveCandidate) ||
       (rebuildDerivativeReuseCandidate
         ? this.hasReusableDerivativeSignature(rebuildDerivativeReuseCandidate, file, extension)
         : false);
     const absolutePathChanged = existingByPath ? normalizePath(existingByPath.absolute_path) !== normalizePath(file.absolutePath) : false;
     const assetKey = existing?.asset_key ?? generateAssetKey();
-    const thumbnailPath = existing?.thumbnail_path ?? getThumbnailPathForAssetKey(assetKey);
-    const previewPath = existing?.preview_path ?? getPreviewPathForAssetKey(assetKey, mediaType);
+    let thumbnailPath = existing?.thumbnail_path ?? getThumbnailPathForAssetKey(assetKey);
+    let previewPath = existing?.preview_path ?? getPreviewPathForAssetKey(assetKey, mediaType);
     const needsTakenAtBackfill = existing?.taken_at === null || existing?.taken_at_source === null;
     const needsMediaBackfill = existing?.media_type !== mediaType || (mediaType === 'video' && existing?.duration_ms === null);
     const needsOrientationBackfill = mediaType === 'image' && existing?.display_orientation === null;
@@ -2882,7 +3706,9 @@ class ScannerService {
       && extension === '.avif'
       && existingByPath !== undefined;
 
-    if (existingByPath && existingByPath.checksum_or_fingerprint === fingerprint) {
+    const needsHeicContentRepair = existingByPath && contentHeic && !isHeicMimeType(existingByPath.mime_type);
+    const companionDateRemoved = existingByPath?.taken_at_source === 'metadata' && companionTakenAt === null;
+    if (existingByPath && existingByPath.checksum_or_fingerprint === fingerprint && !needsHeicContentRepair) {
       const refreshedIndexedRow = shouldRefreshUnchangedImage({
         absolutePathChanged,
         galleryRootChanged: context.galleryRootChanged,
@@ -2898,6 +3724,7 @@ class ScannerService {
       let metadataPlaybackStrategy = existingByPath.playback_strategy ?? 'preview';
       let metadataIsAnimated = existingByPath.is_animated === 1;
       let metadataExifJson = existingByPath.exif_json;
+      let videoMetadataJson: string | null = null;
 
       if (
         needsTakenAtBackfill
@@ -2907,16 +3734,16 @@ class ScannerService {
         || needsAnimatedBackfill
         || needsExifBackfill
         || needsAvifMetadataRepair
+        || companionDateRemoved
       ) {
-        const metadata = await readMediaMetadata(file.absolutePath, mediaType, {
-          fileSize: file.stats.size
-        });
+        const metadata = await readMediaMetadata(file.absolutePath, mediaType, metadataOptions);
         metadataTakenAt = metadata.takenAt;
         metadataDurationMs = metadata.durationMs;
         metadataWidth = metadata.width;
         metadataHeight = metadata.height;
         metadataDisplayOrientation = mediaType === 'image' ? (metadata.displayOrientation ?? 1) : null;
         metadataPlaybackStrategy = metadata.playbackStrategy;
+        videoMetadataJson = metadata.localVideoMetadata ? JSON.stringify(metadata.localVideoMetadata) : null;
         metadataIsAnimated = metadata.isAnimated;
         metadataExifJson = mediaType === 'image'
           ? serializeImageExifData(metadata.exif ?? null, {
@@ -2925,10 +3752,29 @@ class ScannerService {
           : null;
       }
 
+      const videoPlaybackSource = mediaType === 'video'
+        ? resolveVideoPlaybackSource({
+            mediaType,
+            extension,
+            fileSize: file.stats.size,
+            width: metadataWidth,
+            height: metadataHeight,
+            playbackStrategy: metadataPlaybackStrategy
+          })
+        : null;
       const shouldResetLegacyAnimatedAvifTakenAt = needsAvifMetadataRepair
         && existingByPath.taken_at_source === 'exif'
         && metadataIsAnimated
         && metadataTakenAt !== existingByPath.taken_at;
+
+      const shouldApplyMetadataTakenAt = companionTakenAt !== null;
+      const metadataTakenAtChanged = companionDateRemoved || (
+        companionTakenAt !== null && (
+          existingByPath.taken_at_source !== 'metadata' || companionTakenAt !== existingByPath.taken_at
+        )
+      );
+      const metadataCaptionChanged = captionToImport !== undefined || companionCaption !== previousImportedCaption;
+      const needsMetadataRefresh = metadataCaptionChanged || metadataTakenAtChanged;
 
       if (
         refreshedIndexedRow
@@ -2939,18 +3785,24 @@ class ScannerService {
         || needsAnimatedBackfill
         || needsExifBackfill
         || needsAvifMetadataRepair
+        || needsMetadataRefresh
       ) {
-        const resolvedTakenAt = resolveTakenAt({
-          exifTakenAt: metadataTakenAt,
-          existingTakenAt: shouldResetLegacyAnimatedAvifTakenAt ? null : existingByPath.taken_at,
-          existingTakenAtSource: shouldResetLegacyAnimatedAvifTakenAt ? null : existingByPath.taken_at_source,
-          existingSortTimestamp: existingByPath.sort_timestamp,
-          existingFirstSeenAt: existingByPath.first_seen_at,
-          existingMtimeMs: existingByPath.mtime_ms,
-          fileMtimeMs: file.stats.mtimeMs,
-          firstSeenAt: existingByPath.first_seen_at,
-          stableFallbackTimestamp: existingByPath.sort_timestamp
-        });
+        const resolvedTakenAt = (companionTakenAt !== null && shouldApplyMetadataTakenAt)
+          ? { takenAt: companionTakenAt, source: 'metadata' as const }
+          : resolveTakenAt({
+              exifTakenAt: metadataTakenAt,
+              existingTakenAt: (companionDateRemoved || shouldResetLegacyAnimatedAvifTakenAt) ? null : existingByPath.taken_at,
+              existingTakenAtSource: (companionDateRemoved || shouldResetLegacyAnimatedAvifTakenAt) ? null : existingByPath.taken_at_source,
+              existingSortTimestamp: companionDateRemoved ? null : existingByPath.sort_timestamp,
+              existingFirstSeenAt: existingByPath.first_seen_at,
+              existingMtimeMs: existingByPath.mtime_ms,
+              fileMtimeMs: file.stats.mtimeMs,
+              firstSeenAt: existingByPath.first_seen_at,
+              stableFallbackTimestamp: companionDateRemoved ? Math.round(file.stats.mtimeMs) : existingByPath.sort_timestamp
+            });
+
+        const nextCaption = captionToImport === undefined && !existingPost && companionCaption !== null
+          ? companionCaption : captionToImport;
 
         const image = imageRepository.refreshIndexed({
           folderId: folder.id,
@@ -2964,17 +3816,21 @@ class ScannerService {
           height: metadataHeight,
           displayOrientation: metadataDisplayOrientation,
           mediaType,
-          mimeType: getMimeTypeFromExtension(extension),
+          mimeType,
           durationMs: metadataDurationMs,
           isAnimated: metadataIsAnimated,
           fingerprint,
           mtimeMs: file.stats.mtimeMs,
+          caption: nextCaption,
+          companionCaption,
+          sortTimestamp: resolvedTakenAt.source === 'metadata' ? resolvedTakenAt.takenAt : (companionDateRemoved ? resolvedTakenAt.takenAt : existingByPath.sort_timestamp),
           takenAt: resolvedTakenAt.takenAt,
           takenAtSource: resolvedTakenAt.source,
           exifJson: mediaType === 'image' ? (metadataExifJson ?? '{}') : null,
           thumbnailPath,
           previewPath,
-          playbackStrategy: metadataPlaybackStrategy
+          playbackStrategy: metadataPlaybackStrategy,
+          videoMetadataJson
         });
         placeResolutionService.resolveImage(image);
       } else if (existingByPath.place_id === null) {
@@ -2982,16 +3838,20 @@ class ScannerService {
       }
 
       return {
-        status: 'unchanged',
+        status: needsMetadataRefresh ? 'updated' : 'unchanged',
         derivativeJob: !appConfig.derivativeMode || appConfig.derivativeMode === 'eager'
           ? (shouldQueueDerivativeJobForStatus('unchanged', options) || needsPlaybackStrategyBackfill
             ? {
+                sourceId: context.source.id,
+                heic: localHeic,
                 absolutePath: file.absolutePath,
                 relativePath: file.relativePath,
+                folderId: folder.id,
                 thumbnailPath,
                 previewPath,
                 force: false,
-                kind: 'all'
+                kind: streamingVideo ? 'thumbnail' : 'all',
+                videoPlaybackSource
               }
             : null)
           : null,
@@ -3000,18 +3860,7 @@ class ScannerService {
       };
     }
 
-    const metadata = await readMediaMetadata(file.absolutePath, mediaType, {
-      fileSize: file.stats.size
-    });
-    const sortTimestamp = getStableSortTimestamp(
-      existing
-        ? {
-            sortTimestamp: existing.sort_timestamp,
-            firstSeenAt: existing.first_seen_at
-          }
-        : null,
-      file.stats.mtimeMs
-    );
+    const metadata = await readMediaMetadata(file.absolutePath, mediaType, metadataOptions);
     const firstSeenAt = existing?.first_seen_at ?? new Date().toISOString();
     const shouldResetLegacyAnimatedAvifTakenAt = context.avifMetadataRepairPending
       && mediaType === 'image'
@@ -3019,24 +3868,73 @@ class ScannerService {
       && existing?.taken_at_source === 'exif'
       && metadata.isAnimated
       && metadata.takenAt !== existing.taken_at;
-    const resolvedTakenAt = resolveTakenAt({
-      exifTakenAt: metadata.takenAt,
-      existingTakenAt: shouldResetLegacyAnimatedAvifTakenAt ? null : existing?.taken_at,
-      existingTakenAtSource: shouldResetLegacyAnimatedAvifTakenAt ? null : existing?.taken_at_source,
-      existingSortTimestamp: existing?.sort_timestamp,
-      existingFirstSeenAt: existing?.first_seen_at,
-      existingMtimeMs: existing?.mtime_ms,
-      fileMtimeMs: file.stats.mtimeMs,
-      firstSeenAt,
-      stableFallbackTimestamp: sortTimestamp
-    });
+    const removedCompanionDate = existing?.taken_at_source === 'metadata' && companionTakenAt === null;
+    const resolvedTakenAt = companionTakenAt !== null
+      ? { takenAt: companionTakenAt, source: 'metadata' as const }
+      : resolveTakenAt({
+          exifTakenAt: metadata.takenAt,
+          existingTakenAt: (removedCompanionDate || shouldResetLegacyAnimatedAvifTakenAt) ? null : existing?.taken_at,
+          existingTakenAtSource: (removedCompanionDate || shouldResetLegacyAnimatedAvifTakenAt) ? null : existing?.taken_at_source,
+          existingSortTimestamp: removedCompanionDate ? null : existing?.sort_timestamp,
+          existingFirstSeenAt: existing?.first_seen_at,
+          existingMtimeMs: existing?.mtime_ms,
+          fileMtimeMs: file.stats.mtimeMs,
+          firstSeenAt,
+          stableFallbackTimestamp: removedCompanionDate ? Math.round(file.stats.mtimeMs) : getStableSortTimestamp(
+            existing
+              ? {
+                  sortTimestamp: existing.sort_timestamp,
+                  firstSeenAt: existing.first_seen_at
+                }
+              : null,
+            file.stats.mtimeMs
+          )
+        });
+    const sortTimestamp = resolvedTakenAt.source === 'metadata' || removedCompanionDate
+      ? resolvedTakenAt.takenAt
+      : getStableSortTimestamp(
+          existing
+            ? {
+                sortTimestamp: existing.sort_timestamp,
+                firstSeenAt: existing.first_seen_at
+              }
+            : null,
+          file.stats.mtimeMs
+        );
 
     const exifJson = mediaType === 'image'
       ? serializeImageExifData(metadata.exif ?? null, {
           storeEmptyObject: true
         })
       : null;
+    const videoPlaybackSource = mediaType === 'video'
+      ? resolveVideoPlaybackSource({
+          mediaType,
+          extension,
+          fileSize: file.stats.size,
+          width: metadata.width,
+          height: metadata.height,
+          playbackStrategy: metadata.playbackStrategy
+        })
+      : null;
 
+    // Invalidate outputs before committing the replacement fingerprint. A
+    // later repair can then reuse outputs that actually belong to this revision.
+    if (existing && !canReuseDerivativeFiles) {
+      if (localHeic) {
+        thumbnailPath = getThumbnailPathForAssetKey(assetKey, undefined, fingerprint);
+        previewPath = getPreviewPathForAssetKey(assetKey, mediaType, undefined, fingerprint);
+      } else if (appConfig.derivativeMode !== 'lazy') {
+        await Promise.all([
+          fs.rm(safeJoin(appConfig.thumbnailsDir, thumbnailPath), { force: true }),
+          streamingVideo ? undefined : fs.rm(safeJoin(appConfig.previewsDir, previewPath), { force: true })
+        ]);
+      } else if (mediaType === 'video' && !streamingVideo) {
+        await fs.rm(safeJoin(appConfig.previewsDir, previewPath), { force: true });
+      }
+    }
+
+    const videoMetadataJson = metadata.localVideoMetadata ? JSON.stringify(metadata.localVideoMetadata) : null;
     if (moveCandidate) {
       const image = imageRepository.reconcileMove({
         id: moveCandidate.id,
@@ -3050,15 +3948,19 @@ class ScannerService {
         height: metadata.height,
         displayOrientation: mediaType === 'image' ? (metadata.displayOrientation ?? 1) : null,
         mediaType,
-        mimeType: getMimeTypeFromExtension(extension),
+        mimeType,
         durationMs: metadata.durationMs,
         isAnimated: metadata.isAnimated,
         fingerprint,
         mtimeMs: file.stats.mtimeMs,
         takenAt: resolvedTakenAt.takenAt,
         takenAtSource: resolvedTakenAt.source,
+        caption: existing ? captionToImport : companionCaption,
+        companionCaption,
+        sortTimestamp,
         exifJson,
-        playbackStrategy: metadata.playbackStrategy
+        playbackStrategy: metadata.playbackStrategy,
+        videoMetadataJson
       });
       placeResolutionService.resolveImage(image);
     } else {
@@ -3074,19 +3976,22 @@ class ScannerService {
         height: metadata.height,
         displayOrientation: mediaType === 'image' ? (metadata.displayOrientation ?? 1) : null,
         mediaType,
-        mimeType: getMimeTypeFromExtension(extension),
+        mimeType,
         durationMs: metadata.durationMs,
         isAnimated: metadata.isAnimated,
         fingerprint,
         mtimeMs: file.stats.mtimeMs,
         firstSeenAt,
         sortTimestamp,
+        caption: existing ? captionToImport : companionCaption,
+        companionCaption,
         takenAt: resolvedTakenAt.takenAt,
         takenAtSource: resolvedTakenAt.source,
         exifJson,
         thumbnailPath,
         previewPath,
-        playbackStrategy: metadata.playbackStrategy
+        playbackStrategy: metadata.playbackStrategy,
+        videoMetadataJson
       });
       placeResolutionService.resolveImage(image);
     }
@@ -3096,12 +4001,17 @@ class ScannerService {
       derivativeJob: appConfig.derivativeMode === 'lazy'
         ? null
         : {
+            sourceId: context.source.id,
+            heic: localHeic,
+            inspectedHeicMetadata: localHeic ? metadata : undefined,
             absolutePath: file.absolutePath,
             relativePath: file.relativePath,
+            folderId: folder.id,
             thumbnailPath,
             previewPath,
             force: existing ? !canReuseDerivativeFiles : options.forceNewFileDerivatives,
-            kind: 'all'
+            kind: streamingVideo ? 'thumbnail' : 'all',
+            videoPlaybackSource
           },
       refreshedIndexedRow: false,
       relativePath: file.relativePath

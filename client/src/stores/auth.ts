@@ -10,6 +10,7 @@ import {
   updateViewerAccess,
   logout
 } from '../api/gallery';
+import { i18n } from '../locales';
 import type { AuthCapabilities, AuthRole, AuthStatus, LikesMode, ViewerAccessMode } from '../types/api';
 
 interface AuthState {
@@ -17,6 +18,7 @@ interface AuthState {
   loading: boolean;
   unlockDialogOpen: boolean;
   enabled: boolean;
+  publicDemoMode: boolean | null;
   authenticated: boolean;
   role: AuthRole;
   accessMode: ViewerAccessMode;
@@ -65,10 +67,12 @@ function createCapabilities(role: AuthRole): AuthCapabilities {
 function createAnonymousStatus(
   enabled: boolean,
   accessMode: ViewerAccessMode,
-  defaultLocale: AuthStatus['defaultLocale']
+  defaultLocale: AuthStatus['defaultLocale'],
+  publicDemoMode: AuthState['publicDemoMode']
 ): AuthStatus {
   return {
     enabled,
+    publicDemoMode: publicDemoMode ?? undefined,
     authenticated: false,
     role: 'anonymous',
     accessMode,
@@ -93,6 +97,7 @@ export const useAuthStore = defineStore('auth', {
     loading: false,
     unlockDialogOpen: false,
     enabled: false,
+    publicDemoMode: null,
     authenticated: true,
     role: 'admin',
     accessMode: 'off',
@@ -109,6 +114,7 @@ export const useAuthStore = defineStore('auth', {
     canManageLibrary: (state) => state.capabilities.canManageLibrary,
     canDeleteMedia: (state) => state.capabilities.canDeleteMedia,
     canAccessSettings: (state) => state.capabilities.canAccessSettings,
+    canWriteAppearance: (state) => state.capabilities.canAccessSettings && state.publicDemoMode === false,
     canUseSharedLikes: (state) => state.capabilities.canUseSharedLikes,
     canUseLocalFavorites: (state) => state.capabilities.canUseLocalFavorites,
     canUseSharedCollections: (state) => state.capabilities.canUseSharedCollections === true,
@@ -123,6 +129,7 @@ export const useAuthStore = defineStore('auth', {
   actions: {
     applyStatus(status: AuthStatus) {
       this.enabled = status.enabled;
+      this.publicDemoMode = status.publicDemoMode ?? null;
       this.authenticated = status.authenticated;
       this.role = status.role;
       this.accessMode = status.accessMode;
@@ -149,14 +156,14 @@ export const useAuthStore = defineStore('auth', {
       this.unlockDialogOpen = false;
     },
 
-    handleUnauthorized(message = 'Your session ended. Log in again.') {
+    handleUnauthorized(message = i18n.global.t('errors.sessionEnded')) {
       if (!this.enabled) {
         return;
       }
 
       this.ready = true;
       this.loading = false;
-      this.applyStatus(createAnonymousStatus(this.enabled, this.accessMode, this.defaultLocale));
+      this.applyStatus(createAnonymousStatus(this.enabled, this.accessMode, this.defaultLocale, this.publicDemoMode));
       this.unlockDialogOpen = false;
       this.error = this.accessMode === 'public' ? null : message;
     },
@@ -178,7 +185,7 @@ export const useAuthStore = defineStore('auth', {
         this.error = null;
       } catch (error) {
         this.ready = true;
-        this.error = error instanceof Error ? error.message : 'Unable to load access protection status.';
+        this.error = error instanceof Error ? error.message : i18n.global.t('errors.loadAccessStatus');
         throw error;
       } finally {
         this.loading = false;
@@ -194,7 +201,7 @@ export const useAuthStore = defineStore('auth', {
         this.unlockDialogOpen = false;
         this.error = null;
       } catch (error) {
-        this.error = error instanceof Error ? error.message : 'Unable to sign in.';
+        this.error = error instanceof Error ? error.message : i18n.global.t('auth.gate.unableToSignIn');
         throw error;
       } finally {
         this.loading = false;
@@ -211,7 +218,7 @@ export const useAuthStore = defineStore('auth', {
         this.error = null;
         await clearAppCaches();
       } catch (error) {
-        this.error = error instanceof Error ? error.message : 'Unable to sign out.';
+        this.error = error instanceof Error ? error.message : i18n.global.t('settings.access.danger.signOutError');
         throw error;
       } finally {
         this.loading = false;
@@ -228,7 +235,7 @@ export const useAuthStore = defineStore('auth', {
         this.error = null;
         await clearAppCaches();
       } catch (error) {
-        this.error = error instanceof Error ? error.message : 'Unable to enable password protection.';
+        this.error = error instanceof Error ? error.message : i18n.global.t('settings.access.enable.error');
         throw error;
       } finally {
         this.loading = false;
@@ -245,7 +252,7 @@ export const useAuthStore = defineStore('auth', {
         this.error = null;
         await clearAppCaches();
       } catch (error) {
-        this.error = error instanceof Error ? error.message : 'Unable to change the password.';
+        this.error = error instanceof Error ? error.message : i18n.global.t('settings.access.change.error');
         throw error;
       } finally {
         this.loading = false;
@@ -262,7 +269,7 @@ export const useAuthStore = defineStore('auth', {
         this.error = null;
         await clearAppCaches();
       } catch (error) {
-        this.error = error instanceof Error ? error.message : 'Unable to disable password protection.';
+        this.error = error instanceof Error ? error.message : i18n.global.t('settings.access.danger.error');
         throw error;
       } finally {
         this.loading = false;
@@ -279,7 +286,7 @@ export const useAuthStore = defineStore('auth', {
         this.error = null;
         await clearAppCaches();
       } catch (error) {
-        this.error = error instanceof Error ? error.message : 'Unable to update viewer access.';
+        this.error = error instanceof Error ? error.message : i18n.global.t('settings.access.viewer.error');
         throw error;
       } finally {
         this.loading = false;
@@ -296,7 +303,7 @@ export const useAuthStore = defineStore('auth', {
         this.error = null;
         await clearAppCaches();
       } catch (error) {
-        this.error = error instanceof Error ? error.message : 'Unable to unlock admin access.';
+        this.error = error instanceof Error ? error.message : i18n.global.t('auth.adminUnlock.unableToUnlock');
         throw error;
       } finally {
         this.loading = false;

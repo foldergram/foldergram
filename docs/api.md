@@ -5,7 +5,10 @@ description: Backend endpoints, parameters, response shapes, and mutation rules 
 
 # API
 
-All documented routes come from `server/src/routes/api.ts`.
+Use this reference to integrate with Foldergram or work on its client and
+server. Request paths are relative to your Foldergram instance, for example
+`http://localhost:4141/api/health`. Check the authentication and mutation
+requirements below before calling protected routes.
 
 ## Base paths
 
@@ -15,13 +18,25 @@ All documented routes come from `server/src/routes/api.ts`.
 | `/thumbnails` | Protected thumbnail derivatives, served from cache or generated on demand in lazy mode |
 | `/previews` | Protected preview derivatives, served from cache or generated on demand in lazy mode |
 
+## Media cache behavior
+
+- JSON API responses use `Cache-Control: no-store`.
+- `/thumbnails/...` and `/previews/...` derivatives use the immutable protected-derivative policy: `private, max-age=604800, immutable` with `Vary: Cookie` when password protection is enabled, or `public, max-age=604800, immutable` when it is disabled.
+- Folder-share media, streaming playback URLs, and preview URLs for videos that have switched to streaming use `private, no-store` with `Vary: Cookie`.
+- Original media uses a revalidation-friendly policy instead of an immutable lifetime because a file can change without its image ID changing:
+  - password protection enabled: `Cache-Control: private, no-cache` with `Vary: Cookie`
+  - password protection disabled: `Cache-Control: public, no-cache`
+- Original responses still include `ETag`, `Last-Modified`, and `Accept-Ranges`, so browsers can revalidate and seek with bounded range requests.
+
+The revalidation policy applies to `/api/originals/:id` and to legacy `/previews/...` URLs for direct-playback videos still using the older preview policy.
+
 ## Authentication and protected routes
 
 Foldergram can optionally require a role-bearing password session.
 
 When password protection is enabled:
 
-- most `/api` routes return `401` until the browser logs in, except for safe read routes in public viewer mode
+- most `/api` routes return `401` until the browser logs in. Public viewer mode allows library reads and the requests to open and close video playback sessions.
 - `GET /api/health`, `GET /api/auth/status`, `POST /api/auth/login`, `POST /api/auth/unlock-admin`, and `POST /api/auth/logout` stay reachable without an authenticated session
 - scoped `/api/share/...` routes stay reachable so folder-share visitors can unlock and read one shared folder
 - `PUT /api/auth/password` is public only when password protection is currently disabled, so the first admin password can be set
@@ -146,7 +161,11 @@ Notes:
 
 - `items` contain both images and videos.
 - `thumbnailUrl` points to `/thumbnails/...`.
-- `previewUrl` points to `/previews/...`.
+- use `videoPlaybackUrl` when present to start [streaming playback](#local-streaming-playback).
+- `previewUrl` points to `/previews/...` for generated media. On the older
+  preview policy, compatible videos can use `/api/originals/:id` instead.
+- videos on the older preview policy can include `videoPlaybackSource` with
+  `original` or `preview` to show which one the app uses.
 - feed items can include a nullable `caption`.
 - feed items representing carousel posts include `carouselTitle`, a display-safe child-folder label that remains available when anonymous-public responses omit `sourcePath`.
 
@@ -171,9 +190,10 @@ Query parameters:
 | `page` | integer | `1` | Minimum `1`. |
 | `limit` | integer | `24` | Minimum `1`, maximum `60`. The current client helper requests `6` per page. |
 | `mode` | `recommended | recent | random` | `recommended` | Reels queue mode. |
-| `seed` | integer | unset | Optional seed used to keep `recommended` and `random` queues stable while paging. |
+| `seed` | integer | unset | Optional seed used to keep `recommended` and `random` queues stable while paging. If omitted, the server uses a UTC-day default seed. When continuing a cursor without a seed, the cursor's seed is reused. Changing the seed starts a new session queue. |
 | `lastFolder` | string | unset | Optional recent-navigation hint used by `recommended`. |
 | `recentFolders` | comma-separated string | unset | Optional recent-navigation hints used by `recommended`. |
+| `cursor` | string | unset | Opaque cursor returned by the previous page as `nextCursor`. When supplied, continue from that cursor and keep `mode`, `seed`, and recommendation hints unchanged. |
 
 Response shape:
 
@@ -184,16 +204,20 @@ Response shape:
   "page": 1,
   "limit": 6,
   "total": 0,
-  "hasMore": false
+  "hasMore": false,
+  "nextCursor": null
 }
 ```
 
 Notes:
 
 - `items` contain videos only.
+- `nextCursor` is an opaque string when another page is available, otherwise `null`.
 - `recommended` uses `lastFolder` and `recentFolders` to bias the queue toward folders you recently opened.
-- `recent` ignores recommendation hints and returns newest indexed videos first.
-- `random` and `recommended` stay stable across pages when the same `seed` is reused.
+- `recent` ignores recommendation hints and returns newest indexed videos first. Its cursor uses the last `(sortTimestamp, id)` pair, so tied timestamps cannot duplicate or skip rows.
+- `random` and `recommended` stay stable across pages when the same `seed` is reused. If no seed is supplied, the UTC-day default changes at midnight, but cursor requests continue with the seed stored in the cursor.
+- `total` means the number of visible videos for `recent` and `random`. For `recommended`, `total` describes the bounded session queue, not the entire video library. A new seed rotates the queue so the rest of the library remains discoverable.
+- Mode, seed, or recommendation-hint changes invalidate the previous cursor; a stale or malformed cursor returns `400`. `page` remains accepted for compatibility, but cursor-based paging is preferred.
 
 ### `GET /api/feed/moments`
 
@@ -261,13 +285,41 @@ date-driven Moments.
 
 ### `GET /api/folders`
 
-Returns:
+Without directory parameters, returns the legacy `{ "items": [...] }` response
+containing every visible normal folder. This compatibility form remains available;
+new clients should request a bounded page.
+
+Supplying any of the following parameters selects the paginated directory response:
+
+| Param | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `page` | integer | `1` | Starts at 1. |
+| `limit` | integer | `50` | Between 1 and 200. |
+| `q` | string | empty | Up to 160 characters. Case-insensitive search across folder names, parent display names, slugs, breadcrumbs, and source paths. All whitespace-separated terms must match; `%`, `_`, and backslashes are literal characters. |
+| `sort` | string | `recent-desc` | `recent-desc`, `images-desc`, `name-asc`, `name-desc`, or `path-asc`. |
+| `pathPrefix` | string | absent | Literal, case-sensitive source-path prefix, up to 4,096 characters. Include a trailing `/` when requesting descendants of a folder. |
+
+For example, `/api/folders?page=1&limit=50&q=summer&sort=name-asc` returns:
 
 ```json
 {
-  "items": []
+  "items": [],
+  "page": 1,
+  "limit": 50,
+  "total": 0,
+  "hasMore": false
 }
 ```
+
+`total` counts all matching folders, including those on later pages. Every sort has
+stable path and ID tie-breakers. Pages reflect the current index; a scan or mutation
+can move results between pages, so refresh the listing after changes. Empty pages
+still return the matching total. Invalid parameters return `400`.
+
+The application loads up to 24 recent folder summaries for Home and sidebar
+recommendations. Library and Explore folder searches use independent pages of 50.
+Feed and Reels items include `folderAvatarUrl` and `folderHasAvatarStory`, allowing
+cards to display folder identity without loading the full directory.
 
 Each item is a folder summary with:
 
@@ -395,7 +447,10 @@ Returns one shared post detail using the canonical `posts.id` namespace after
 checking access to that post's folder. Shared folder grids and carousel links
 use this route.
 
-Shared detail payloads do not expose original-file URLs (`originalUrl`) or local system paths. Only `thumbnailUrl` and `previewUrl` are provided, both pointing to guarded shared media endpoints.
+Shared detail payloads omit `originalUrl` and local filesystem paths.
+`thumbnailUrl` and `previewUrl` point to routes that check the folder grant.
+Streaming videos also include `videoPlaybackUrl` under the same share scope.
+See [local streaming playback](#local-streaming-playback).
 
 ### `GET /api/share/images/:imageId`
 
@@ -406,13 +461,18 @@ single-image shared links continue to work. New shared links should use
 
 ### `GET /api/share/images/:id/thumbnail`
 
-Serves or lazily generates the thumbnail for one shared post after checking the
-folder grant.
+Serves or lazily generates the thumbnail for one physical media asset after
+checking its folder grant. The ID is an `images.id`, including for Carousel slides.
 
 ### `GET /api/share/images/:id/preview`
 
-Serves or lazily generates the preview for one shared post after checking the
-folder grant.
+Serves or lazily generates the preview for one physical media asset after
+checking its folder grant. The ID is an `images.id`, including for Carousel slides.
+
+For videos on the preview policy, this route can create a preview on first
+access even when normal browsing uses the original. For streaming videos,
+use `videoPlaybackUrl`. An old preview URL can serve a compatible MP4 original
+through the share scope, or return `410` and ask the visitor to reload.
 
 ### `GET /api/places`
 
@@ -735,8 +795,14 @@ Errors:
 Detail media rules:
 
 - if `IMAGE_DETAIL_SOURCE=original` and the item is an image, `previewUrl` points to `/api/originals/:id`
-- videos keep `previewUrl` on `/previews/...`
-- compatible original MP4 videos can set `playbackStrategy: "original"` so the client can expose an optional original-quality switch
+- streaming videos include `videoPlaybackUrl`. Use it to start playback.
+- on the older preview policy, `previewUrl` points to `/api/originals/:id` for
+  videos that can play directly and `/previews/...` for videos that need a preview.
+- `playbackStrategy: "original"` reports original-playback compatibility
+- `videoPlaybackSource` reports the selected ordinary video source. When it is
+  `original`, the client does not show an HD switch that would toggle between
+  the same source. Larger compatible videos with `videoPlaybackSource: "preview"`
+  keep preview/HD switching.
 
 Errors:
 
@@ -757,12 +823,22 @@ Rules:
 - the indexed path must still exist
 - the resolved path must stay within `GALLERY_ROOT`
 - deleted posts do not resolve
+- original delivery is unavailable while library storage is unavailable or a library rebuild is required
 - without `download=1`, the route streams the original inline/open behavior
 - with `download=1`, the route serves the same file as a download attachment
+- responses use the original-media cache policy described above; downloads keep the same policy and never become shared-cacheable when password protection is enabled
+- inline delivery supports `HEAD` and byte ranges; valid single ranges return `206`
+- conditional requests with `If-None-Match` or `If-Modified-Since` return `304` when the file has not changed
+- `ETag`, `Last-Modified`, and `Accept-Ranges` are preserved by the underlying file response
+
+Previously issued `/previews/...mp4` URLs for qualifying direct-playback videos
+use the same original-file availability checks, cache policy, conditional
+request handling, and range behavior in both eager and lazy modes.
 
 Errors:
 
 - `404` with `{"message":"Original media not found"}`
+- `416` with `Content-Range: bytes */<file-size>` when no requested byte range is satisfiable
 
 ### `GET /api/status`
 
@@ -778,8 +854,11 @@ Notable fields:
 | Field | Notes |
 | --- | --- |
 | `folders` | Active indexed folders. |
-| `indexedImages` | Active indexed posts. The name is historical and still includes videos in the total feed count. |
-| `indexedVideos` | Active indexed videos only. |
+| `indexedImages` | Historical alias for `indexedPosts`, including single-video and Carousel posts. |
+| `indexedPosts` | Active visible posts. Each Carousel counts as one post. |
+| `indexedMediaAssets` | Active visible physical media assets, including every Carousel item. |
+| `indexedCarousels` | Active visible Carousel posts. |
+| `indexedVideos` | Active visible single-video posts. Videos inside multi-item Carousels are excluded. |
 | `scan` | Viewer-safe live scan progress snapshot. It uses the same shape as `GET /api/scan-progress`, with `currentFolder` and `currentFile` redacted and `lastCompletedScan.error_text` forced to `null`. Scan-report paths never appear here. |
 | `storage` | Availability with a generic unavailable message only. |
 | `libraryIndex` | Rebuild requirement plus ignored root-media count. Gallery-root paths are omitted. |
@@ -789,6 +868,7 @@ Notable fields:
 | `preferences.defaultFolderImageOrder` | Current app-wide default order used for folder grids and folder detail navigation. |
 | `preferences.treatStoriesAsFolders` | Whether folders literally named `stories` are treated as ordinary app folders instead of reserved story sources. |
 | `preferences.treatCarouselsAsFolders` | Whether folders literally named `carousels` are treated as ordinary app folders instead of reserved carousel sources. |
+| `preferences.allowDownloads` | Whether the app shows original-file download buttons. Defaults to `true`; this is not an original-file access control. |
 | `storiesMigration` | Migration hint with `hasLegacyStoriesCandidates` and `decisionPending`. |
 | `carouselsMigration` | Carousel migration state with `hasLegacyCarouselsCandidates`, `decisionPending`, and `reconciliationPending`. The last field remains true until a successful full scan applies the saved Carousel folder mode. |
 
@@ -805,8 +885,9 @@ Notable fields:
 
 | Field | Notes |
 | --- | --- |
-| `isScanning` | Whether a scan or rebuild is currently running. |
+| `isScanning` | True for active local work, including pausing, paused, and cancelling. |
 | `phase` | `idle`, `migration`, `discovery`, or `derivatives`. |
+| `operation.state` | Lifecycle state for the active or most recent operation in this server process. |
 | `scanReason` | Current trigger such as startup, manual rescan, index rebuild, or thumbnail rebuild. |
 | `currentPhaseMessage` | Short phase summary for the UI. |
 | `currentOperation` | Current action label such as derivative repair, derivative move, metadata discovery, or derivative generation. |
@@ -817,7 +898,7 @@ Notable fields:
 | `queuedDerivativeJobs` / `processedDerivativeJobs` | Derivative job counters once the queue is known. |
 | `generatedThumbnails` / `generatedPreviews` | Completed derivative outputs in the current run. |
 | `currentFolder` / `currentFile` | Always `null` in this viewer-safe route. |
-| `lastCompletedScan` | Latest completed scan summary with `error_text` forced to `null`. Runs can be `completed`, `completed_with_errors`, or `failed`. |
+| `lastCompletedScan` | Latest completed scan summary with `error_text` forced to `null`. Runs can be `completed`, `completed_with_errors`, `failed`, `skipped_unavailable`, or `cancelled`. |
 
 Notes:
 
@@ -833,8 +914,22 @@ This route is read-only but `admin`-only.
 It uses the same overall shape as `GET /api/scan-progress`, with the following differences:
 
 - `currentFile` and `currentFolder` are populated when the active operation can identify a source path
-- `lastCompletedScan` is the full scan record, including `error_text`
+- `operation.id` identifies a local operation across its source runs, and `operation.controls` lists its currently available actions
+- `recentIssues` returns unacknowledged runs from the ten most recent failed, unavailable, or error-bearing runs
+- `lastCompletedScan` is the full terminal scan record, including `error_text`
 - when a run finishes as `completed_with_errors`, `error_text` contains a short sample plus the full report path under `<DATA_ROOT>/scan-errors/`
+
+### `POST /api/admin/scan-issues/acknowledge`
+
+Requires admin access and the mutation intent header. Send one to ten displayed
+scan identities as `{ "results": [{ "id": 2, "started_at": "2026-10-04T03:04:00.000Z", "finished_at": "2026-10-04T03:05:00.000Z" }] }`.
+
+Returns `{ "ok": true }` after saving acknowledgements in the existing SQLite
+`app_settings` table. Repeated requests are safe. Only matching terminal issue
+records are acknowledged; stale identities, successful scans, and running scans
+are ignored. Scan history remains intact, and a new failure still needs its own
+acknowledgement. Subsequent admin scan-progress and stats responses omit the
+acknowledged records from `recentIssues` for every browser and device.
 
 ### `GET /api/admin/stats`
 
@@ -847,8 +942,9 @@ additional fields below and uses the same admin-detailed `scan` payload as
 | Field | Notes |
 | --- | --- |
 | `deletedImages` | Soft-deleted post count. |
-| `thumbnailCount` | Actual generated thumbnail files currently present on disk. |
-| `previewCount` | Actual generated preview files currently present on disk. |
+| `thumbnailCount` | Count of indexed media-asset rows that store a non-empty thumbnail target. Independent of physical file existence. |
+| `previewCount` | Count of indexed media-asset rows that store a non-empty preview target. Independent of physical file existence. |
+| `videoDeliveryMode` | Configured playback mode for new local videos. Either `streaming` or `previews`. |
 | `storage.usingInMemoryDatabase` | Whether SQLite had to fall back to in-memory mode. |
 | `libraryIndex.currentGalleryRoot` | Current configured gallery root. |
 | `libraryIndex.previousGalleryRoot` | Prior configured gallery root when the root changed. |
@@ -856,7 +952,18 @@ additional fields below and uses the same admin-detailed `scan` payload as
 | `libraryIndex.legacyDerivativeMigrationPending` | Whether older mirrored derivatives still need a manual migration scan. |
 | `libraryIndex.pendingDerivativeMigrationRows` | Count of indexed rows still pending legacy derivative migration checks. |
 | `excludedFolders` | Env-backed, custom, and effective exclusion rules. |
+| `deletionRecovery` | Failed permanent-deletion recovery count and admin-safe journal details. A failed journal remains quarantined and does not stop the server or scans. |
 | `lastScan` | Last completed scan run. |
+
+`thumbnailCount` and `previewCount` are computed directly from the library
+index rather than by walking derivative directories, so requests stay fast on
+large libraries. The values count indexed media-asset rows with stored
+derivative targets, not posts: a single carousel post with three media members
+can contribute three rows to each count. Soft-deleted rows remain counted while
+their indexed targets stay stored; a rescan or physical derivative cleanup does
+not necessarily lower these values. The counts do not verify file existence, so
+missing or orphaned derivative files are not reflected. Use
+`POST /api/admin/rescan` to reconcile derivative state.
 
 The same `preferences.treatStoriesAsFolders` and `storiesMigration` fields from
 `GET /api/status` are also present here.
@@ -877,6 +984,49 @@ Response shape:
 
 When prepared, `metadata` includes `source`, `sourceUrl`, `importedAt`, and
 `rowCount`.
+
+## Local streaming playback
+
+Use the `videoPlaybackUrl` from the video item. The ID is the media file's
+`images.id`, including for carousel slides. The URL is
+`/api/videos/:id/playback` for the library or `/api/share/images/:id/playback`
+for a folder share.
+
+1. Send `GET` to the playback URL. The response includes `duration` in seconds,
+   `width`, `height`, `bitrate`, and `original`. When Foldergram can offer the
+   original, `original` contains `url` and `type`. Otherwise it is `null`.
+2. If the original needs conversion, send `POST` to the playback URL plus
+   `/sessions` with `{ "at": 0, "profile": "standard" }`. Set `at` to the
+   position in seconds. Use `profile: "low"` for lower resolution. The default
+   profile is `standard`.
+3. Play the playlist at the returned `url`. The response also gives its MIME
+   `type`, `profile`, `releaseUrl`, and three values in seconds. `duration`
+   is the full video length, `offset` is where this section starts in the full
+   video, and `window` is the length of this section. Use the returned
+   values when resuming because a cached opening can be shorter than a normal
+   section.
+4. Send `POST` to `releaseUrl` when you leave the video. It returns `204`.
+   Foldergram can stop conversion when nobody is watching and keep a finished
+   opening in the cache.
+
+To prepare the next video in advance, send `{ "at": 0, "warmup": true }` to the
+same session endpoint. Foldergram uses the standard profile and returns
+`{ "warmed": true }` when the first three seconds or an existing full section
+are ready. This response gives you no playback URL. Open a normal session when
+the user starts playing. `warmupAvailable` in the metadata is a hint about
+spare capacity. Foldergram checks it again when deciding whether to start work.
+
+Every playback request checks access, even if the video is already cached.
+Session and release requests require `x-foldergram-intent: 1` and the normal
+origin checks. Public viewers and public demos can use these requests for
+playback. Folder-share sessions still require a valid grant.
+
+| Status | Meaning |
+| --- | --- |
+| `422` | Foldergram could not convert the video. |
+| `429` | Too many session requests. |
+| `503` | Conversion is busy or temporarily unavailable. |
+| `507` | The cache cannot hold the conversion right now. |
 
 ## Mutating endpoints
 
@@ -1056,6 +1206,28 @@ Notes:
 - `mode=public` enables anonymous browsing immediately
 - anonymous public sessions use local browser favorites and collections instead of shared `/api/likes` and `/api/collections`
 
+### `PUT /api/admin/settings/allow-downloads`
+
+Sets the app-wide visibility of original-file download buttons. Requires admin
+access and the mutation intent header; public demo mode rejects updates.
+
+Body:
+
+```json
+{
+  "allowDownloads": false
+}
+```
+
+`allowDownloads` must be a boolean. Success returns `200 OK` with the updated
+admin stats payload, including `preferences.allowDownloads`. The default is
+`true`, and the value persists in SQLite as `library.allow_downloads`. No scan
+or restart is needed.
+
+This preference only hides buttons. It does not change original-file delivery
+(including `download=1`), viewing, playback, source restrictions, or folder-share
+permissions. Both `/api/status` and `/api/admin/stats` include the saved value.
+
 ### `PUT /api/admin/settings/home-feed-default`
 
 Sets the default mode used when Home opens.
@@ -1100,6 +1272,7 @@ Allowed values:
 - `en`
 - `es`
 - `zh`
+- `de`
 
 Success:
 
@@ -1160,6 +1333,23 @@ Success:
   "defaultOrder": "newest"
 }
 ```
+
+### `PUT /api/admin/settings/nested-folder-title-format`
+
+Sets how nested App Folder names are displayed. Requires admin access and the
+mutation trust header.
+
+Body:
+
+```json
+{
+  "titleFormat": "parent-plus-folder"
+}
+```
+
+Allowed values are `folder` and `parent-plus-folder`. The response contains the
+saved `titleFormat`. This changes presentation immediately and does not require
+a scan or rebuild.
 
 ### `PUT /api/admin/settings/stories-mode`
 
@@ -1654,14 +1844,14 @@ Query parameters:
 
 When `deleteSourceFolder=false`:
 
-- direct posts in that folder are permanently deleted
-- child folders below that path are kept
+- media owned by that App Folder, including reserved stories and Carousel items, is permanently deleted along with its derivatives
+- independent child App Folders below that path are kept
 - Foldergram tries to remove now-empty directories
 
 When `deleteSourceFolder=true`:
 
 - the source folder subtree is removed from disk
-- matching derivative subtrees are removed
+- cached derivatives for the indexed media in that subtree are removed
 - all indexed child folders under that subtree are removed
 
 Success shape:
@@ -1682,10 +1872,33 @@ Errors:
 - `403` for viewer sessions
 - `403` when trust requirements are missing
 
+### `POST /api/admin/scan-operations/:id/:action`
+
+Requires library-management access. Pass the current operation UUID and `pause`, `resume`, or `cancel`. The response acknowledges the request immediately with `{ ok: true, operation: { id, state, controls } }`. Poll scan progress for the resulting state and source run result.
+
+A stale ID or an action unavailable in the current state returns `409 Conflict`. Repeated pause while pausing or paused, resume while running, and cancellation while cancelling or cancelled are safe. Pause and cancellation are cooperative, so already admitted work can finish before the operation settles. The operation ID spans all sources in a manual library scan.
+
 ### `POST /api/admin/rescan`
 
 Runs a manual scan against the current library and then starts the development
 watcher.
+
+Optional JSON body:
+
+```json
+{
+  "repairDerivatives": false
+}
+```
+
+| Request | Behavior |
+| --- | --- |
+| No body, `{}`, or `{"repairDerivatives": true}` | Preserve the scan-and-repair behavior, including unchanged derivative verification. |
+| `{"repairDerivatives": false}` | Scan for gallery changes and skip ordinary unchanged derivative verification. |
+
+Invalid JSON or a non-boolean `repairDerivatives` value returns `400` without
+starting a scan. The field defaults to `true` for backward compatibility with
+existing scripts that call this route without a body.
 
 Success:
 
@@ -1703,12 +1916,37 @@ Success:
 Notes:
 
 - in `SCAN_MEDIA_ERROR_MODE=skip`, a successful rescan can also return `"status": "completed_with_errors"` when supported media was skipped and reported
+- quick scans still discover files, read source stats, reconcile removals, and perform any one-time derivative migration work. They skip verification and repair of unchanged generated derivatives.
+- `{"repairDerivatives": true}` also checks thumbnails and previews for unchanged files. Switching videos to streaming and removing their previews is a separate action.
 
 Errors:
 
 - `409` with the library-rebuild-required message when the gallery root changed
 - `403` for viewer sessions
 - `500` for scan failures surfaced from the scanner
+
+### Switch video playback modes
+
+These admin routes use `/api/admin/video-previews/reclamation` to switch to
+streaming and remove previews, or `/api/admin/video-previews/generation` to
+switch to saved previews. Send `{ "sourceId": 12 }` to assess one local source,
+or `{}` to assess all local sources. Generation counts enabled local sources
+only.
+
+| Method and path | What it does |
+| --- | --- |
+| `GET` on the base path | Lists local sources and returns the latest job for this operation. For generation in previews mode, `streamingCount` is the number of indexed local videos still set to streaming. For cleanup in streaming mode, `cleanupPending` reports whether indexed videos still need switching. It is a database-only hint, not a check for leftover files; an explicit assessment checks the preview files on disk. |
+| `POST` on the base path | Starts an assessment and returns the job. |
+| `GET /:id` | Returns the estimate, progress, or final results. |
+| `POST /:id/confirm` | Starts switching after assessment. |
+| `POST /:id/cancel` | Asks the job to stop between items. |
+| `POST /:id/retry` | Resumes interrupted or retryable work. |
+
+Accepted POSTs return `202` with the job. Poll `GET /:id` until its state
+changes. A `409` means the operation is unavailable for the source or current
+job state. Assessment and confirmation require the matching configured playback
+mode. Existing jobs can be read and recovered in either mode. All POSTs require
+the usual admin and mutation checks.
 
 ### `POST /api/admin/rebuild-index`
 
@@ -1717,7 +1955,7 @@ gallery root, and then restarts the watcher.
 
 Matching cached derivatives already on disk are left in place and can be reused.
 In `DERIVATIVE_MODE=lazy`, this rebuild does not pre-generate missing thumbnails
-or previews.
+or required previews.
 
 This resets:
 

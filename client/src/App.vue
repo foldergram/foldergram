@@ -2,7 +2,7 @@
   <section
     v-if="showAuthLoading"
     class="min-h-screen px-6 py-10 flex items-center justify-center"
-    style="background: radial-gradient(circle at top, rgba(0,149,246,0.1), transparent 34%), linear-gradient(180deg, color-mix(in srgb, var(--bg) 90%, #ffffff 10%) 0%, var(--bg) 100%);"
+    style="background: radial-gradient(circle at top, rgba(var(--accent-rgb),0.1), transparent 34%), linear-gradient(180deg, color-mix(in srgb, var(--bg) 90%, #ffffff 10%) 0%, var(--bg) 100%);"
   >
     <div class="card w-full max-w-[24rem] p-8 text-center">
       <p class="m-0 text-[0.78rem] font-bold uppercase tracking-[0.08em] text-accent-strong">{{ t('app.authLoading.eyebrow') }}</p>
@@ -13,16 +13,30 @@
   <RouterView v-else-if="isPublicShareRoute" />
   <AuthGate v-else-if="authStore.requiresLogin" />
   <AppShell v-else>
-    <RouterView :route="displayRoute" />
+    <div class="app__background-route" :inert="showReelModal" :aria-hidden="showReelModal ? 'true' : undefined">
+      <RouterView :key="displayRoute?.name === 'settings' ? 'settings' : sourcesStore.contentRevision" :route="displayRoute" />
+    </div>
+    <div
+      v-if="showReelModal"
+      ref="reelModalElement"
+      class="app__reel-modal-layer"
+      role="dialog"
+      aria-modal="true"
+      :aria-label="t('nav.reels')"
+      tabindex="-1"
+      @keydown="trapReelModalFocus"
+    >
+      <ReelsView :key="sourcesStore.contentRevision" />
+    </div>
     <div v-if="showImageModal" class="app__image-modal-layer" @click.self="closeImageModal">
-      <PostView :id="String(route.params.id ?? '')" modal @close="closeImageModal" />
+      <PostView :key="sourcesStore.contentRevision" :id="String(route.params.id ?? '')" modal @close="closeImageModal" />
     </div>
   </AppShell>
   <AdminUnlockDialog v-if="authStore.unlockDialogOpen" />
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onUnmounted, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { RouterView, useRoute, useRouter, type RouteLocationNormalizedLoaded } from 'vue-router';
 
@@ -31,6 +45,7 @@ import AdminUnlockDialog from './components/AdminUnlockDialog.vue';
 import AuthGate from './components/AuthGate.vue';
 import { canAccessRoute, routeAllowsPublicShareAccess } from './router';
 import PostView from './views/PostView.vue';
+import ReelsView from './views/ReelsView.vue';
 import { useAppStore } from './stores/app';
 import { useAuthStore } from './stores/auth';
 import { useCollectionsStore } from './stores/collections';
@@ -42,6 +57,7 @@ import { useMomentsStore } from './stores/moments';
 import { useReelsStore } from './stores/reels';
 import { useTrashStore } from './stores/trash';
 import { useViewerStore } from './stores/viewer';
+import { useSourcesStore } from './stores/sources';
 
 const { t } = useI18n();
 const appStore = useAppStore();
@@ -57,9 +73,43 @@ const route = useRoute();
 const router = useRouter();
 const trashStore = useTrashStore();
 const viewerStore = useViewerStore();
+const sourcesStore = useSourcesStore();
 let lockedScrollX = 0;
 let lockedScrollY = 0;
 let modalScrollLocked = false;
+const reelModalElement = ref<HTMLElement | null>(null);
+let reelModalOpener: HTMLElement | null = null;
+
+function focusReelModal() {
+  const dialog = reelModalElement.value;
+  if (!dialog) return;
+  (dialog.querySelector<HTMLElement>('.reels-view__close') ?? dialog).focus({ preventScroll: true });
+}
+
+function trapReelModalFocus(event: KeyboardEvent) {
+  if (event.key !== 'Tab' || !reelModalElement.value) return;
+
+  const focusable = Array.from(reelModalElement.value.querySelectorAll<HTMLElement>(
+    'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+  )).filter(element => element.getClientRects().length > 0 && getComputedStyle(element).visibility !== 'hidden');
+
+  if (!focusable.length) {
+    event.preventDefault();
+    reelModalElement.value.focus();
+    return;
+  }
+
+  const first = focusable[0]!;
+  const last = focusable[focusable.length - 1]!;
+  const active = document.activeElement;
+  if (event.shiftKey && (active === first || !reelModalElement.value.contains(active))) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && (active === last || !reelModalElement.value.contains(active))) {
+    event.preventDefault();
+    first.focus();
+  }
+}
 const previousBodyStyles = {
   position: '',
   top: '',
@@ -94,15 +144,27 @@ const modalBackgroundRoute = computed<RouteLocationNormalizedLoaded | null>(() =
 const showImageModal = computed(
   () => route.name === 'image' && modalBackgroundRoute.value !== null && modalBackgroundRoute.value.fullPath !== route.fullPath
 );
+const reelBackgroundRoute = computed<RouteLocationNormalizedLoaded | null>(() =>
+  appStore.reelModalBackgroundPath ? resolveDisplayRoute(appStore.reelModalBackgroundPath) : null
+);
+const showReelModal = computed(() => route.name === 'reels' && route.query.from === 'home' && reelBackgroundRoute.value?.name === 'home');
 const isPublicShareRoute = computed(() => routeAllowsPublicShareAccess(route));
 const displayRoute = computed<RouteLocationNormalizedLoaded | undefined>(() =>
-  showImageModal.value ? modalBackgroundRoute.value ?? undefined : route
+  showReelModal.value ? reelBackgroundRoute.value ?? undefined : showImageModal.value ? modalBackgroundRoute.value ?? undefined : route
 );
 const showAuthLoading = computed(() => !authStore.ready && authStore.loading);
 
+let protectedStateGeneration = 0;
+let protectedStateLoadPromise: Promise<void> | null = null;
+let protectedStateLoadGeneration = -1;
+
 function resetProtectedState() {
+  protectedStateGeneration += 1;
+  protectedStateLoadPromise = null;
+  protectedStateLoadGeneration = -1;
   unlockModalScroll();
   appStore.resetProtectedState();
+  sourcesStore.stop();
   feedStore.resetForRebuild();
   foldersStore.resetForRebuild();
   likesStore.resetForRebuild();
@@ -114,7 +176,7 @@ function resetProtectedState() {
   viewerStore.reset();
 }
 
-async function loadProtectedState(force = false) {
+async function startProtectedStateLoad(force: boolean): Promise<void> {
   const tasks: Array<Promise<unknown>> = [appStore.fetchStats(force ? { background: true } : {}), foldersStore.fetchFolders(force)];
 
   if (authStore.canUseSavedItems) {
@@ -126,6 +188,27 @@ async function loadProtectedState(force = false) {
   }
 
   await Promise.all(tasks);
+}
+
+async function loadProtectedState(force = false) {
+  if (!force && protectedStateLoadPromise && protectedStateLoadGeneration === protectedStateGeneration) {
+    await protectedStateLoadPromise;
+    return;
+  }
+
+  const loadGeneration = protectedStateGeneration;
+  const load = startProtectedStateLoad(force);
+  protectedStateLoadPromise = load;
+  protectedStateLoadGeneration = loadGeneration;
+
+  try {
+    await load;
+  } finally {
+    if (protectedStateLoadPromise === load) {
+      protectedStateLoadPromise = null;
+      protectedStateLoadGeneration = -1;
+    }
+  }
 }
 
 function lockModalScroll() {
@@ -177,9 +260,21 @@ function unlockModalScroll() {
   modalScrollLocked = false;
 }
 
+function refreshVisibleScanStatus() {
+  if (authStore.accessGranted && !route.meta.publicShare) appStore.refreshVisibleScanStatus();
+}
+
+onMounted(() => {
+  window.addEventListener('focus', refreshVisibleScanStatus);
+  document.addEventListener('visibilitychange', refreshVisibleScanStatus);
+});
+
 onUnmounted(() => {
+  window.removeEventListener('focus', refreshVisibleScanStatus);
+  document.removeEventListener('visibilitychange', refreshVisibleScanStatus);
   unlockModalScroll();
   appStore.stopStatsPolling();
+  sourcesStore.stop();
 });
 
 watch(
@@ -193,13 +288,13 @@ watch(
 );
 
 watch(
-  () => appStore.stats?.folders ?? 0,
-  async (folderCount) => {
-    if (appStore.isLibraryUnavailable || folderCount === 0 || folderCount === foldersStore.items.length) {
-      return;
+  () => [appStore.stats?.folders, appStore.stats?.scan.lastCompletedScan?.id] as const,
+  async ([folderCount, scanId], previous) => {
+    if (appStore.isLibraryUnavailable || folderCount === undefined) return;
+    const scanChanged = previous?.[1] !== undefined && scanId !== previous[1];
+    if ((!foldersStore.loadingList && folderCount !== foldersStore.total) || scanChanged) {
+      await foldersStore.fetchFolders(true);
     }
-
-    await foldersStore.fetchFolders(true);
   }
 );
 
@@ -215,11 +310,26 @@ watch(
     }
 
     if (!hadAccess || !appStore.stats || likesMode !== previousLikesMode) {
+      sourcesStore.start();
       await loadProtectedState(Boolean(hadAccess));
+      if (authStore.accessGranted && !route.meta.publicShare) appStore.startStatsPolling();
     }
   },
   {
     immediate: true
+  }
+);
+
+watch(isPublicShareRoute, (publicShare) => {
+  if (publicShare) appStore.stopStatsPolling();
+  else refreshVisibleScanStatus();
+});
+
+watch(
+  () => authStore.canAccessSettings,
+  () => {
+    appStore.resetScanCapability();
+    refreshVisibleScanStatus();
   }
 );
 
@@ -251,8 +361,43 @@ watch(
   }
 );
 
+watch(showReelModal, async (isVisible, wasVisible) => {
+  if (isVisible) {
+    reelModalOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    await nextTick();
+    if (showReelModal.value) focusReelModal();
+    return;
+  }
+
+  if (!wasVisible) return;
+  const opener = reelModalOpener;
+  reelModalOpener = null;
+  await nextTick();
+  requestAnimationFrame(() => {
+    if (route.name !== 'home') return;
+    // Source refreshes can replace the original card while the viewer is open.
+    // Prefer the exact opener; otherwise return focus to a current Home control.
+    const target = opener?.isConnected
+      ? opener
+      : document.querySelector<HTMLElement>(
+        '.app__background-route .feed-card__video-shell[role="button"], .app__background-route .home-layout button:not([disabled]), .sidebar a[href="/"]'
+      );
+    target?.focus({ preventScroll: true });
+  });
+}, { flush: 'sync' });
+
+// A source revision replaces the keyed Reel view while the overlay remains open.
+watch(() => sourcesStore.contentRevision, async () => {
+  // Source replacement invalidates saved Reels queues, including a mounted
+  // modal's cursor. Its keyed replacement must fetch the new generation.
+  reelsStore.reset();
+  if (!showReelModal.value) return;
+  await nextTick();
+  if (showReelModal.value) focusReelModal();
+}, { flush: 'post' });
+
 watch(
-  showImageModal,
+  () => showImageModal.value || showReelModal.value,
   async (isVisible, wasVisible) => {
     if (isVisible) {
       lockModalScroll();
@@ -267,9 +412,9 @@ watch(
     unlockModalScroll();
 
     requestAnimationFrame(() => {
-      if (route.name !== 'image') {
-        appStore.clearImageModalBackground();
-      }
+      if (route.name !== 'image') appStore.clearImageModalBackground();
+      // Keep the Reel background for Forward navigation back to the viewer.
+      if (route.name !== 'home' && route.name !== 'reels') appStore.clearReelModalBackground();
     });
   },
   {
@@ -284,18 +429,36 @@ async function closeImageModal() {
 </script>
 
 <style scoped>
+/* The wrapper has no layout box: Home retains its DOM and exact geometry
+   while inert keeps its controls outside the modal's focus/navigation tree. */
+.app__background-route {
+  display: contents;
+}
+
+.app__reel-modal-layer {
+  position: fixed;
+  inset: 0;
+  /* Full-viewport Home viewer: cover the mounted Home sidebar without
+     unmounting Home or changing the standalone Reels page. */
+  z-index: 45;
+  height: 100dvh;
+  overflow: hidden;
+  background: var(--bg);
+  container-type: size;
+  overscroll-behavior: contain;
+}
+
+.app__reel-modal-layer :deep(.reels-view) {
+  height: 100%;
+}
+
 .app__image-modal-layer {
   position: fixed;
   inset: 0;
   z-index: 40;
   display: flex;
-  align-items: stretch;
+  align-items: center;
   justify-content: center;
-  padding:
-    max(0.85rem, env(safe-area-inset-top))
-    max(0.85rem, env(safe-area-inset-right))
-    max(0.85rem, env(safe-area-inset-bottom))
-    max(0.85rem, env(safe-area-inset-left));
   min-height: 100vh;
   min-height: 100dvh;
   overflow: hidden;
@@ -303,10 +466,4 @@ async function closeImageModal() {
   overscroll-behavior: contain;
 }
 
-@media (min-width: 769px) {
-  .app__image-modal-layer {
-    align-items: center;
-    padding: 2rem;
-  }
-}
 </style>

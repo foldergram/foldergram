@@ -29,8 +29,20 @@ const envSchema = z.object({
   PUBLIC_DEMO_MODE: z.string().optional(),
   CSRF_TRUSTED_ORIGINS: z.string().optional(),
   GALLERY_EXCLUDED_FOLDERS: z.string().optional(),
+  GALLERY_WATCH_ENABLED: z.enum(['true', 'false']).default('false'),
   IMAGE_DETAIL_SOURCE: z.enum(['preview', 'original']).default('preview'),
+  HEIC_ENABLED: z.enum(['true', 'false']).optional(),
+  HEIC_DECODE_CONCURRENCY: z.coerce.number().int().min(1).max(4).default(1),
+  HEIC_DECODE_QUEUE_LIMIT: z.coerce.number().int().min(1).max(128).default(32),
+  HEIC_MAX_INPUT_BYTES: z.coerce.number().int().min(1).max(67_108_864).default(67_108_864),
+  HEIC_MAX_PIXELS: z.coerce.number().int().min(1).max(64_000_000).default(64_000_000),
+  HEIC_JOB_TIMEOUT_MS: z.coerce.number().int().min(100).max(120_000).default(60_000),
   DERIVATIVE_MODE: z.enum(['eager', 'lazy']).default('eager'),
+  VIDEO_DELIVERY_MODE: z.enum(['streaming', 'previews']).default('streaming'),
+  HLS_CACHE_DIR: z.string().optional(),
+  HLS_CACHE_MAX_BYTES: z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER).default(2_147_483_648),
+  HLS_CACHE_MAX_AGE_HOURS: z.coerce.number().positive().max(Number.MAX_SAFE_INTEGER / 3_600_000).default(24),
+  HLS_TRANSCODE_CONCURRENCY: z.coerce.number().int().min(1).max(8).default(1),
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development')
 });
 
@@ -99,6 +111,7 @@ const geodataDir = path.join(dataRoot, 'geodata');
 const thumbnailsDir = resolveConfiguredPath(parsed.THUMBNAILS_DIR, path.join(dataRoot, 'thumbnails'));
 const previewsDir = resolveConfiguredPath(parsed.PREVIEWS_DIR, path.join(dataRoot, 'previews'));
 const scanErrorReportDir = path.join(dataRoot, 'scan-errors');
+const hlsCacheDir = resolveConfiguredPath(parsed.HLS_CACHE_DIR, path.join(dataRoot, 'hls-cache'));
 const logVerbose = parseBooleanFlag(parsed.LOG_VERBOSE);
 const publicDemoMode = parseBooleanFlag(parsed.PUBLIC_DEMO_MODE);
 const csrfTrustedOrigins = parseConfiguredOrigins(parsed.CSRF_TRUSTED_ORIGINS);
@@ -129,6 +142,11 @@ if (isSameOrWithinPath(previewsDir, galleryRoot)) {
   throw new Error('Invalid storage configuration: PREVIEWS_DIR cannot contain GALLERY_ROOT.');
 }
 
+if ([galleryRoot, dbDir, geodataDir, thumbnailsDir, previewsDir, scanErrorReportDir].some(directory =>
+  isSameOrWithinPath(directory, hlsCacheDir) || isSameOrWithinPath(hlsCacheDir, directory))) {
+  throw new Error('HLS_CACHE_DIR must be separate from gallery and other Foldergram storage.');
+}
+
 const managedGalleryRelativeIgnores = uniq(
   [dbDir, thumbnailsDir, previewsDir, scanErrorReportDir]
     .map((directoryPath) => getRelativePathWithinRoot(galleryRoot, directoryPath))
@@ -149,8 +167,14 @@ export const appConfig = {
   thumbnailsDir,
   previewsDir,
   scanErrorReportDir,
+  hlsCacheDir,
+  hlsCacheMaxBytes: parsed.HLS_CACHE_MAX_BYTES,
+  hlsCacheMaxAgeMs: parsed.HLS_CACHE_MAX_AGE_HOURS * 3_600_000,
+  hlsTranscodeConcurrency: parsed.HLS_TRANSCODE_CONCURRENCY,
+  videoDeliveryMode: parsed.VIDEO_DELIVERY_MODE,
   managedGalleryRelativeIgnores,
   galleryExcludedFolders,
+  galleryWatchEnabled: parsed.GALLERY_WATCH_ENABLED === 'true',
   logVerbose,
   scanMediaErrorMode: parsed.SCAN_MEDIA_ERROR_MODE,
   publicDemoMode,
@@ -161,5 +185,11 @@ export const appConfig = {
   geodataPath: path.join(geodataDir, 'geonames-cities500.sqlite'),
   geodataMetadataPath: path.join(geodataDir, 'geonames-cities500.meta.json'),
   imageDetailSource: parsed.IMAGE_DETAIL_SOURCE,
-  derivativeMode: parsed.DERIVATIVE_MODE
+  derivativeMode: parsed.DERIVATIVE_MODE,
+  heicEnabledOverride: parsed.HEIC_ENABLED === undefined ? undefined : parsed.HEIC_ENABLED === 'true',
+  heicDecodeConcurrency: Math.min(parsed.HEIC_DECODE_CONCURRENCY, parsed.SCAN_DERIVATIVE_CONCURRENCY),
+  heicDecodeQueueLimit: parsed.HEIC_DECODE_QUEUE_LIMIT,
+  heicMaxInputBytes: parsed.HEIC_MAX_INPUT_BYTES,
+  heicMaxPixels: parsed.HEIC_MAX_PIXELS,
+  heicJobTimeoutMs: parsed.HEIC_JOB_TIMEOUT_MS
 };

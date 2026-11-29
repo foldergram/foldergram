@@ -1,3 +1,4 @@
+import { startSources, stopSources } from './immich/source-service.js';
 /*
     Foldergram - Local-only photo and video gallery
     Copyright (C) 2026 Sajjad Ali
@@ -20,8 +21,11 @@ import { createServer } from "node:http";
 
 import { appConfig } from "./config/env.js";
 import { createApp } from "./app.js";
-import { collectionRepository } from "./db/repositories.js";
+import { databaseManager } from "./db/database.js";
+import { collectionRepository, scanRunRepository } from "./db/repositories.js";
 import { log } from "./services/log-service.js";
+import { stopHeicProcessing } from "./services/heic/service.js";
+import { hlsCache } from "./services/hls-cache.js";
 import { permanentDeletionService } from "./services/permanent-deletion-service.js";
 import { scannerService } from "./services/scanner-service.js";
 import { watcherService } from "./services/watcher-service.js";
@@ -49,7 +53,15 @@ function logServerReady(): void {
 }
 
 async function bootstrap(): Promise<void> {
-  await permanentDeletionService.recoverPendingDeletions();
+  try {
+    await permanentDeletionService.recoverPendingDeletions();
+  } catch (error) {
+    // Recovery is best-effort. A broken deletion journal must never make the
+    // entire gallery unavailable; the pending operation remains quarantined
+    // and is exposed through the admin status response.
+    log.error("Permanent deletion recovery failed; server startup will continue", error);
+  }
+  scanRunRepository.recoverInterrupted();
   const app = createApp();
   const server = createServer(app);
   const portVariableName = appConfig.nodeEnv === "production" ? "SERVER_PORT" : "DEV_SERVER_PORT";
@@ -74,13 +86,15 @@ async function bootstrap(): Promise<void> {
 
   server.listen(appConfig.port, () => {
     logServerReady();
+    void hlsCache.recover().catch(() => log.info("HLS cache startup failed. Check its storage configuration."));
+    void startSources().catch(() => log.info("Immich source startup failed; local content remains available. Check source configuration."));
     const startupAction = scannerService.handleStartup("startup");
     if (startupAction === "blocked") {
       log.info("Gallery watcher deferred until the library rebuild completes");
       return;
     }
 
-    if (startupAction === "idle" && appConfig.isDevelopment) {
+    if (startupAction === "idle" && appConfig.isDevelopment && appConfig.galleryWatchEnabled) {
       log.info(
         "Gallery watcher idle until a user-triggered scan or rebuild starts it",
       );
@@ -89,8 +103,13 @@ async function bootstrap(): Promise<void> {
 
   async function shutdown(signal: string): Promise<void> {
     log.info(`Received ${signal}, shutting down`);
-    await watcherService.stop();
-    server.close(() => process.exit(0));
+    stopSources();
+    scannerService.stopActiveOperationForShutdown();
+    await Promise.all([watcherService.stop(), stopHeicProcessing(), hlsCache.stop()]);
+    server.close(() => {
+      databaseManager.close();
+      process.exit(0);
+    });
   }
 
   process.on("SIGINT", () => void shutdown("SIGINT"));

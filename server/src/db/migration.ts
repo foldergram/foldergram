@@ -1,12 +1,13 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { resolveBinary } from 'dbmate';
 
 import { repositoryRoot } from '../config/env.js';
+import { openSqliteDatabase, SQLITE_BUSY_TIMEOUT_MS } from './sqlite-connection.js';
 import {
   applyBaselineCompatMigrations,
   assertNoLegacySchema,
@@ -21,8 +22,12 @@ export const BASELINE_MIGRATION_VERSION = '000001';
 const CAPTION_MIGRATION_VERSION = '000002';
 const FOLDER_SHARES_MIGRATION_VERSION = '000004';
 const POSTS_MIGRATION_VERSION = '000005';
+const IMMICH_MIGRATION_VERSION = '000006';
+const LOCAL_SOURCE_OWNERSHIP_MIGRATION_VERSION = '000007';
 const SCHEMA_MIGRATIONS_TABLE_SQL = 'CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY)';
 const APP_SCHEMA_TABLES = [
+  'media_sources',
+  'folder_media_memberships',
   'folders',
   'images',
   'posts',
@@ -96,7 +101,7 @@ function applyBaselineSchema(database: DatabaseSync, migrationsDirectory: string
 }
 
 function buildSqliteDatabaseUrl(databasePath: string): string {
-  return `sqlite:${pathToFileURL(databasePath).pathname}`;
+  return `sqlite:${pathToFileURL(databasePath).pathname}?_busy_timeout=${SQLITE_BUSY_TIMEOUT_MS}&_foreign_keys=off`;
 }
 
 function hasExistingAppSchema(database: DatabaseSync): boolean {
@@ -218,29 +223,76 @@ function repairInterruptedPostsMigrationMarker(database: DatabaseSync): void {
     throw new Error('Cannot safely resume migration 000005 because scan warning details already exist.');
   }
 
+  const foreignKeyState = database.prepare('PRAGMA foreign_keys').get() as { foreign_keys: number };
+  database.exec('PRAGMA foreign_keys = OFF');
+
+  try {
+    database.exec('BEGIN IMMEDIATE');
+    try {
+      if (hasCarouselOwner) {
+        database.exec('ALTER TABLE folders DROP COLUMN carousel_owner_folder_id');
+      }
+      if (hasWarningCount) {
+        database.exec('ALTER TABLE scan_runs DROP COLUMN warning_count');
+      }
+      if (hasWarningText) {
+        database.exec('ALTER TABLE scan_runs DROP COLUMN warning_text');
+      }
+      removeMigrationVersion(database, POSTS_MIGRATION_VERSION);
+      database.exec('COMMIT');
+    } catch (error) {
+      database.exec('ROLLBACK');
+      throw error;
+    }
+  } finally {
+    database.exec(`PRAGMA foreign_keys = ${foreignKeyState.foreign_keys === 1 ? 'ON' : 'OFF'}`);
+  }
+
+  log.info('Reset an interrupted migration 000005 marker so the posts migration can resume');
+}
+
+function applyImmichSchemaAfterPostShares(database: DatabaseSync, migrationsDirectory: string): void {
+  const migrationPath = path.join(migrationsDirectory, `${IMMICH_MIGRATION_VERSION}_immich_sources.sql`);
+  if (!migrationVersionExists(database, IMMICH_MIGRATION_VERSION) ||
+      !tableExists(database, 'post_share_links') || !fs.existsSync(migrationPath)) {
+    return;
+  }
+
+  const immichSchema = () => [
+    tableExists(database, 'media_sources'),
+    tableExists(database, 'folder_media_memberships'),
+    ...['source_id', 'external_id', 'remote_visible', 'metadata_override'].map(column => tableHasColumn(database, 'folders', column)),
+    ...['source_id', 'external_asset_id', 'remote_version', 'sync_generation'].map(column => tableHasColumn(database, 'images', column)),
+    tableHasColumn(database, 'posts', 'source_id')
+  ];
+  if (immichSchema().every(Boolean)) return;
+
   database.exec('BEGIN IMMEDIATE');
   try {
-    if (hasCarouselOwner) {
-      database.exec('ALTER TABLE folders DROP COLUMN carousel_owner_folder_id');
+    // Another startup may have repaired this database while we waited for the write lock.
+    const schema = immichSchema();
+    if (schema.every(Boolean)) {
+      database.exec('COMMIT');
+      return;
     }
-    if (hasWarningCount) {
-      database.exec('ALTER TABLE scan_runs DROP COLUMN warning_count');
+    if (schema.some(Boolean) || migrationVersionExists(database, LOCAL_SOURCE_OWNERSHIP_MIGRATION_VERSION)) {
+      throw new Error('The database contains a partial source schema after migration 000006. Restore from a backup before retrying the upgrade.');
     }
-    if (hasWarningText) {
-      database.exec('ALTER TABLE scan_runs DROP COLUMN warning_text');
-    }
-    removeMigrationVersion(database, POSTS_MIGRATION_VERSION);
+
+    // The post-sharing branch already owns the 000006 marker. Apply the missing
+    // additive Immich schema while preserving the marker and existing share links.
+    database.exec(extractMigrationUpSql(fs.readFileSync(migrationPath, 'utf8')));
     database.exec('COMMIT');
   } catch (error) {
     database.exec('ROLLBACK');
     throw error;
   }
 
-  log.info('Reset an interrupted migration 000005 marker so the posts migration can resume');
+  log.info('Applied the missing Immich schema alongside the existing migration 000006 post shares');
 }
 
-function repairKnownIncompleteMigrationMarkers(databasePath: string): void {
-  const database = new DatabaseSync(databasePath);
+function repairKnownIncompleteMigrationMarkers(databasePath: string, migrationsDirectory: string): void {
+  const database = openSqliteDatabase(databasePath);
 
   try {
     if (!tableExists(database, 'schema_migrations')) {
@@ -249,13 +301,14 @@ function repairKnownIncompleteMigrationMarkers(databasePath: string): void {
 
     repairIncorrectFolderSharesMigrationMarker(database);
     repairInterruptedPostsMigrationMarker(database);
+    applyImmichSchemaAfterPostShares(database, migrationsDirectory);
   } finally {
     database.close();
   }
 }
 
 export function baselineExistingDatabaseIfNeeded(databasePath: string, options: StartupMigrationOptions = {}): BaselineResult {
-  const database = new DatabaseSync(databasePath);
+  const database = openSqliteDatabase(databasePath);
   const migrationsDirectory = options.migrationsDirectory ?? defaultMigrationsDirectory();
 
   try {
@@ -547,7 +600,7 @@ export function validatePostsMigrationCompleteness(database: DatabaseSync): void
   for (const [tableName, indexName, columns, unique] of requiredIndexes) {
     validateRequiredIndex(database, tableName, indexName, [...columns], unique);
   }
-  validateUniqueColumns(database, 'posts', ['source_path']);
+  validateUniqueColumns(database, 'posts', tableHasColumn(database, 'media_sources', 'kind') ? ['source_id', 'source_path'] : ['source_path']);
   validateUniqueColumns(database, 'post_items', ['image_id']);
 
   validateForeignKey(database, 'folders', 'carousel_owner_folder_id', 'folders', 'id', 'SET NULL');
@@ -639,10 +692,10 @@ export function runStartupMigrations(options: StartupMigrationOptions = {}): Sta
   }
 
   const baselineResult = baselineExistingDatabaseIfNeeded(databasePath, options);
-  repairKnownIncompleteMigrationMarkers(databasePath);
+  repairKnownIncompleteMigrationMarkers(databasePath, options.migrationsDirectory ?? defaultMigrationsDirectory());
   runDbmateUp(databasePath, options);
 
-  const database = new DatabaseSync(databasePath);
+  const database = openSqliteDatabase(databasePath);
   try {
     validatePostsMigrationCompleteness(database);
   } finally {

@@ -2,19 +2,30 @@
   <section
     ref="homeLayoutElement"
     :class="[
-      'grid gap-[4rem] items-start justify-center mx-auto',
-      isCompactHomeLayout
+      'home-layout grid gap-[4rem] items-start justify-center mx-auto',
+      { 'home-layout--compact': isSingleColumnLayout },
+      { 'home-layout--wide-feed': isWideHomeFeed },
+      isSingleColumnLayout
         ? 'grid-cols-1 w-full'
         : 'grid-cols-[minmax(0,39.375rem)_19.9375rem] w-[min(100%,63.3125rem)] md:relative',
     ]"
     :style="
-      isCompactHomeLayout
+      isSingleColumnLayout
         ? undefined
-        : { left: 'calc(var(--desktop-content-compensation) * -1)' }
+        : { left: 'calc(0px - var(--desktop-content-compensation))' }
     "
   >
     <!-- Main feed column -->
     <div class="min-w-0">
+      <SourceUnavailable
+        v-for="source in displayedUnavailableSources"
+        :key="source.id"
+        :name="source.name"
+        :kind="source.kind"
+        :variant="showSourceOutageState ? 'panel' : 'banner'"
+        class="home-layout__feed-width mx-auto mb-5 w-full max-w-[29.375rem]"
+        :class="{ 'mt-[clamp(1rem,6vh,4rem)]': showSourceOutageState }"
+      />
       <section
         v-if="appStore.isLibraryRebuildRequired && appStore.stats && !appStore.isRebuilding"
         class="grid gap-[0.55rem] px-5 py-[1rem] mb-[1.1rem] border rounded-[1rem] shadow-[var(--shadow)]"
@@ -22,9 +33,9 @@
       >
         <div class="flex items-start justify-between gap-4 max-sm:flex-col max-sm:items-start">
           <div class="grid gap-[0.2rem]">
-            <strong>Library location changed</strong>
+            <strong>{{ t('home.rebuildNotice.title') }}</strong>
             <p class="m-0 text-muted">
-              The current index may still contain folders and cached media from a previous gallery location. Review the rebuild steps to reset the index, reuse any matching thumbnails and previews, and generate only the missing derivatives for the current library.
+              {{ t('home.rebuildNotice.description') }}
             </p>
           </div>
           <RouterLink
@@ -32,14 +43,14 @@
             class="inline-flex items-center justify-center min-h-10 px-4 rounded-[0.8rem] text-[0.84rem] font-bold text-white bg-[#9f6a00] whitespace-nowrap"
             :to="{ name: 'settings', query: { action: 'rebuild' } }"
           >
-            Review Rebuild
+            {{ t('home.rebuildNotice.review') }}
           </RouterLink>
-          <p v-else class="m-0 text-[0.84rem] text-muted">An admin session needs to rebuild the library.</p>
+          <p v-else class="m-0 text-[0.84rem] text-muted">{{ t('home.rebuildNotice.adminRequired') }}</p>
         </div>
       </section>
 
-      <section v-if="!appStore.isLibraryUnavailable" class="grid min-w-0 gap-[1rem] mb-5 w-full max-w-[39.375rem]">
-        <section v-if="displayMomentItems.length" class="mb-2 min-w-0">
+      <section v-if="!appStore.isLibraryUnavailable && !showSourceOutageState" class="home-layout__header home-layout__feed-width grid min-w-0 gap-[0.6875rem] mb-5 mx-auto w-full max-w-[39.375rem]">
+        <section v-if="displayMomentItems.length" class="home-layout__stories mb-2 min-w-0">
           <div class="story-rail-shell">
             <div class="stories-bar story-rail pb-5 pt-[0.12rem]" :aria-label="momentsStore.displayRailTitle">
               <div class="story-rail__track">
@@ -110,13 +121,17 @@
       </section>
 
       <!-- States -->
-      <EmptyState v-if="appStore.isLibraryUnavailable" title="Library storage unavailable" :description="appStore.libraryUnavailableReason" />
-      <ErrorState v-else-if="feedStore.error" title="Could not load feed" :message="feedStore.error" />
+      <EmptyState v-if="appStore.isLibraryUnavailable" :title="t('common.libraryUnavailableTitle')" :description="appStore.libraryUnavailableReason" />
+      <ErrorState v-else-if="feedStore.error && !showSourceOutageState" :title="t('home.feed.loadErrorTitle')" :message="feedStore.error" />
+      <template v-else-if="showSourceOutageState" />
+      <div v-else-if="showFeedSkeleton && !showInitialScanState" class="home-layout__feed-width mx-auto w-full max-w-[29.375rem]" data-test="home-feed-skeleton">
+        <FeedList :items="[]" context="home" show-skeleton />
+      </div>
 
       <!-- Initial scan state (no feed yet) -->
-      <section v-else-if="showInitialScanState" class="grid gap-[0.85rem] px-5 py-5 mb-[1.1rem] border border-border rounded-[1rem] shadow-[var(--shadow)]" style="background: radial-gradient(circle at top right, rgba(0,149,246,0.12), transparent 38%), linear-gradient(180deg, var(--surface) 0%, color-mix(in srgb, var(--surface) 90%, var(--accent) 10%) 100%);">
+      <section v-else-if="showInitialScanState" class="grid gap-[0.85rem] px-5 py-5 mb-[1.1rem] border border-border rounded-[1rem] shadow-[var(--shadow)]" style="background: radial-gradient(circle at top right, rgba(var(--accent-rgb),0.12), transparent 38%), linear-gradient(180deg, var(--surface) 0%, color-mix(in srgb, var(--surface) 90%, var(--accent) 10%) 100%);">
         <div class="flex items-start justify-between gap-3 max-sm:flex-col max-sm:items-start">
-          <span class="text-accent-strong text-[0.75rem] font-bold tracking-[0.08em] uppercase">Startup scan in progress</span>
+          <span class="text-accent-strong text-[0.75rem] font-bold tracking-[0.08em] uppercase">{{ t('home.initialScan.eyebrow') }}</span>
           <span
             data-test="initial-scan-phase"
             class="inline-flex items-center justify-center min-h-8 px-[0.72rem] py-[0.34rem] rounded-full text-[0.73rem] font-bold whitespace-nowrap text-accent-strong"
@@ -125,8 +140,12 @@
             {{ initialScanPhaseLabel }}
           </span>
         </div>
-        <h2 class="m-0">Indexing your library</h2>
+        <h2 class="m-0">{{ t('home.initialScan.title') }}</h2>
         <p class="m-0 text-muted">{{ scanDescription }}</p>
+        <div v-if="appStore.scanStatusUnavailable" class="flex items-center gap-2" role="status">
+          {{ t('scanActivity.unavailable') }}
+          <button type="button" class="btn-ghost" @click="appStore.refreshScanProgress()">{{ t('common.retry') }}</button>
+        </div>
         <p v-if="scanActionLine" class="m-0 text-[0.86rem] font-semibold text-text">{{ scanActionLine }}</p>
         <dl class="grid grid-cols-4 gap-[0.8rem] m-0 max-sm:grid-cols-2">
           <div
@@ -143,7 +162,7 @@
 
       <section
         v-else-if="showHomeSetupNotice"
-        class="grid gap-[0.85rem] px-5 py-5 mb-[1.1rem] border rounded-[1rem] shadow-[var(--shadow)]"
+        class="home-layout__feed-width mx-auto w-full max-w-[29.375rem] grid gap-[0.85rem] px-5 py-5 mb-[1.1rem] border rounded-[1rem] shadow-[var(--shadow)]"
         :style="homeSetupNoticeStyle"
       >
         <span class="text-[0.75rem] font-bold tracking-[0.08em] uppercase" :class="homeSetupNoticeEyebrowClass">
@@ -152,7 +171,8 @@
         <h2 class="m-0">{{ homeSetupNoticeTitle }}</h2>
         <p class="m-0 text-muted">{{ homeSetupNoticeDescription }}</p>
         <div class="flex items-center gap-4 max-sm:flex-col max-sm:items-start">
-          <button v-if="canManageLibrary" class="btn-primary min-w-[11.5rem]" type="button" :disabled="homeScanDisabled" @click="runHomeScan">
+          <RouterLink v-if="showConnectSource" class="btn-primary" :to="{ name: 'settings', hash: '#sources' }">{{ t('sources.connect') }}</RouterLink>
+          <button v-if="canManageLibrary" class="btn-ghost min-w-[11.5rem]" type="button" :disabled="homeScanDisabled" @click="runHomeScan">
             {{ homeScanButtonLabel }}
           </button>
           <p class="m-0 text-muted">{{ homeScanNote }}</p>
@@ -164,11 +184,14 @@
           {{ homeScanError }}
         </p>
       </section>
-      <EmptyState v-else-if="feedStore.initialized && feedStore.items.length === 0" title="No posts indexed yet" description="Add folders under the gallery root and the feed will populate after the next scan." />
+      <section v-else-if="feedStore.initialized && feedStore.items.length === 0 && !showSourceOutageState">
+        <EmptyState :title="t('home.feed.emptyTitle')" :description="t('home.feed.emptyDescription')" />
+        <RouterLink v-if="showConnectSource" class="btn-primary mt-4" :to="{ name: 'settings', hash: '#sources' }">{{ t('sources.connect') }}</RouterLink>
+      </section>
       <template v-else>
         <div
           v-if="feedStoryError"
-          class="mx-auto mb-[1.1rem] grid w-full max-w-[29.375rem] gap-[0.75rem] rounded-[1rem] border border-[rgba(214,48,49,0.24)] bg-[rgba(214,48,49,0.08)] px-4 py-[0.95rem] text-[#c0392b]"
+          class="home-layout__feed-width mx-auto mb-[1.1rem] grid w-full max-w-[29.375rem] gap-[0.75rem] rounded-[1rem] border border-[rgba(214,48,49,0.24)] bg-[rgba(214,48,49,0.08)] px-4 py-[0.95rem] text-[#c0392b]"
           role="alert"
         >
           <p class="m-0 text-[0.92rem]">{{ feedStoryError }}</p>
@@ -179,24 +202,26 @@
               :disabled="!feedStoryRetrySlug"
               @click="retryFeedFolderStory"
             >
-              Retry Story
+              {{ t('home.feed.retryStory') }}
             </button>
           </div>
         </div>
 
         <!-- Feed cards in home-layout context: transparent card, no shadow -->
-        <div class="w-full max-w-[29.375rem] mx-auto flex flex-col gap-[1.2rem]">
+        <div class="home-layout__feed-width w-full max-w-[29.375rem] mx-auto flex flex-col gap-[1.2rem]">
           <FeedList
-            :items="feedStore.items"
+            :items="visibleFeedItems"
             context="home"
-            :show-skeleton="!feedStore.initialized && feedStore.loading"
+            :fit-tall-media="fitTallMediaOnDesktop"
             @open-folder-story="openFeedFolderStory"
           />
         </div>
-        <div class="w-full max-w-[29.375rem] mx-auto">
-          <InfiniteLoader :loading="feedStore.loading" :has-more="feedStore.hasMore" @load-more="feedStore.loadMore" />
+        <div class="home-layout__feed-width w-full max-w-[29.375rem] mx-auto">
+          <InfiniteLoader v-if="feedStore.hasMore || feedStore.loading || !sourcesStore.unavailable.length" :loading="feedStore.loading" :has-more="feedStore.hasMore" @load-more="feedStore.loadMore" />
         </div>
       </template>
+
+      <p v-if="scanCompletion" class="home-layout__feed-width mx-auto mt-4 max-w-[29.375rem] text-accent-strong" role="status">{{ getScanResultLabel(scanCompletion) }}</p>
 
       <StoriesModal
         v-if="activeRailViewerId && displayMomentItems.length"
@@ -210,7 +235,7 @@
         v-if="activeFeedStoryId && folderStoriesStore.items.length"
         :items="folderStoriesStore.items"
         :initial-id="activeFeedStoryId"
-        :rail-singular-label="folderStoriesStore.railSingularLabel"
+        :rail-singular-label="t('moments.rails.highlights.singularLabel')"
         :store="folderStoriesStore"
         @close="closeFeedFolderStory"
       />
@@ -221,9 +246,9 @@
       v-if="
         !appStore.isLibraryUnavailable &&
         homeSummaryFolder &&
-        !isCompactHomeLayout
+        !isSingleColumnLayout
       "
-      class="sticky top-8 grid gap-[1.15rem] w-[19.9375rem] text-muted"
+      class="grid gap-[1.15rem] w-full min-w-0 px-4 text-muted mt-5"
       :aria-label="t('home.sidebar.ariaLabel')"
     >
       <div class="flex items-center gap-[0.8rem]">
@@ -272,9 +297,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, inject, onMounted, onUnmounted, ref, watch } from 'vue';
+import SourceUnavailable from '../components/SourceUnavailable.vue';
+import { useSourcesStore } from '../stores/sources';
 import { useI18n } from 'vue-i18n';
-import { RouterLink } from 'vue-router';
+import { routerKey, RouterLink } from 'vue-router';
 
 import { triggerManualScan } from '../api/gallery';
 import Avatar from '../components/Avatar.vue';
@@ -290,22 +317,55 @@ import { useFolderStoriesStore } from '../stores/folder-stories';
 import { useLikesStore } from '../stores/likes';
 import { useFoldersStore } from '../stores/folders';
 import { useMomentsStore } from '../stores/moments';
+import { useSuggestedFoldersPreference } from '../composables/useSuggestedFoldersPreference';
+import { useFitTallMediaPreference } from '../composables/useFitTallMediaPreference';
 import type { FeedMode } from '../types/api';
 import { formatFolderTitle } from '../utils/folder-titles';
 import { buildLikedCountByFolder, selectHomeRecommendations } from '../utils/home-recommendations';
-import { getInitialScanStats, getScanActionLine, getScanPhaseLabel, getScanSummary } from '../utils/scan-progress';
+import { getActiveScanStateLabel, getInitialScanStats, getScanActionLine, getScanPhaseLabel, getScanResultLabel, getScanSummary } from '../utils/scan-progress';
 
 const appStore = useAppStore();
+const router = inject(routerKey, null);
+let homeMounted = true;
 const authStore = useAuthStore();
 const feedStore = useFeedStore();
 const folderStoriesStore = useFolderStoriesStore();
 const likesStore = useLikesStore();
 const foldersStore = useFoldersStore();
 const momentsStore = useMomentsStore();
+const sourcesStore = useSourcesStore();
+const suggestedFoldersPreference = useSuggestedFoldersPreference();
+const fitTallMediaPreference = useFitTallMediaPreference();
+const visibleFeedItems = computed(() => feedStore.items.filter(item =>
+  item.sourceKind === 'local' ? sourcesStore.canBrowse(item.sourceId) : !item.sourceId || (sourcesStore.initialized && sourcesStore.canBrowse(item.sourceId))
+));
+const showSourceOutageState = computed(() =>
+  sourcesStore.allContentUnavailable || (
+    sourcesStore.hasLocalPosts === null && sourcesStore.unavailable.some(source => source.kind !== 'local') && feedStore.initialized && !feedStore.loading && !feedStore.hasMore &&
+    !feedStore.error && visibleFeedItems.value.length === 0
+  )
+);
+const displayedUnavailableSources = computed(() =>
+  showSourceOutageState.value || visibleFeedItems.value.length > 0 || (
+    sourcesStore.hasLocalPosts === true && feedStore.initialized && !feedStore.loading && !feedStore.hasMore
+  ) ? sourcesStore.unavailable : sourcesStore.unavailable.filter(source => source.kind === 'local' && sourcesStore.hasVisiblePosts !== null)
+);
+const showFeedSkeleton = computed(() =>
+  !showSourceOutageState.value && visibleFeedItems.value.length === 0 && (
+    feedStore.loading || !feedStore.initialized || feedStore.hasMore || !sourcesStore.initialized
+  )
+);
 const { t } = useI18n();
 const likedCountByFolder = computed(() => buildLikedCountByFolder(likesStore.items));
+const recommendationCandidates = computed(() => {
+  const lastOpened = appStore.lastOpenedFolderSlug ? foldersStore.summaryBySlug[appStore.lastOpenedFolderSlug] : null;
+  const candidates = lastOpened && !foldersStore.items.some((folder) => folder.slug === lastOpened.slug)
+    ? [...foldersStore.items, lastOpened]
+    : foldersStore.items;
+  return candidates.filter(folder => sourcesStore.canBrowse(folder.sourceId));
+});
 const homeRecommendations = computed(() =>
-  selectHomeRecommendations(foldersStore.items, likedCountByFolder.value, appStore.lastOpenedFolderSlug)
+  selectHomeRecommendations(recommendationCandidates.value, likedCountByFolder.value, appStore.lastOpenedFolderSlug)
 );
 const homeSummaryFolder = computed(() => homeRecommendations.value.homeSummaryFolder);
 const recommendedFolders = computed(() => homeRecommendations.value.recommendedFolders);
@@ -314,7 +374,13 @@ const activeFeedStoryId = ref<string | null>(null);
 const feedStoryRetrySlug = ref<string | null>(null);
 const homeLayoutElement = ref<HTMLElement | null>(null);
 const isCompactHomeLayout = ref(false);
+const isDesktopHomeLayout = ref(window.innerWidth >= 768);
+const fitTallMediaOnDesktop = computed(() => isDesktopHomeLayout.value && fitTallMediaPreference.enabled.value);
+const isWideHomeFeed = computed(() => isDesktopHomeLayout.value && !suggestedFoldersPreference.enabled.value && !showSourceOutageState.value);
+const isSingleColumnLayout = computed(() => isCompactHomeLayout.value || !suggestedFoldersPreference.enabled.value || showSourceOutageState.value);
 const requestingHomeScan = ref(false);
+const scanCompletion = computed(() => appStore.scanCompletion?.surface === (router?.currentRoute.value.fullPath ?? '/')
+  ? appStore.scanCompletion.result : null);
 const homeScanError = ref<string | null>(null);
 const feedStoryError = ref<string | null>(null);
 
@@ -329,7 +395,7 @@ function formatCount(value: number) {
   return new Intl.NumberFormat().format(value);
 }
 
-const displayMomentItems = computed(() => momentsStore.localizedItems);
+const displayMomentItems = computed(() => momentsStore.localizedItems.filter(item => sourcesStore.canBrowse(item.coverImage.sourceId)));
 const homeSidebarLinkLabel = computed(() =>
   authStore.likesMode === 'local' ? t('home.sidebar.viewFavorites') : t('home.sidebar.viewLikes')
 );
@@ -339,7 +405,11 @@ const indexedSummaryLabel = computed(() => {
     return '';
   }
 
-  return `${formatCount(appStore.stats.indexedImages)} posts, ${formatCount(appStore.stats.indexedVideos)} videos across ${formatCount(appStore.stats.folders)} folders`;
+  return t('home.feed.indexedSummary', {
+    posts: formatCount(appStore.stats.indexedImages),
+    videos: formatCount(appStore.stats.indexedVideos),
+    folders: formatCount(appStore.stats.folders)
+  });
 });
 const formattedIndexedImageCount = computed(() => formatCount(appStore.stats?.indexedImages ?? 0));
 const formattedIndexedVideoCount = computed(() => formatCount(appStore.stats?.indexedVideos ?? 0));
@@ -368,30 +438,36 @@ const ignoredRootMediaCount = computed(() => appStore.stats?.libraryIndex.ignore
 const hasIndexedFolders = computed(() => (appStore.stats?.folders ?? 0) > 0);
 const showHomeSetupNotice = computed(
   () =>
+    authStore.canManageLibrary &&
+    sourcesStore.hasVisiblePosts !== true &&
+    !sourcesStore.items.some(source => source.syncing) &&
     !appStore.isLibraryUnavailable &&
+    !showSourceOutageState.value &&
     !showInitialScanState.value &&
     Boolean(appStore.stats) &&
     feedStore.initialized &&
     feedStore.items.length === 0 &&
     !hasIndexedFolders.value
 );
-const homeSetupNoticeEyebrow = computed(() => (ignoredRootMediaCount.value > 0 ? 'Gallery Root' : 'Get Started'));
+const homeSetupNoticeEyebrow = computed(() => (ignoredRootMediaCount.value > 0 ? t('home.setup.eyebrowGalleryRoot') : t('home.setup.eyebrowGetStarted')));
 const homeSetupNoticeEyebrowClass = computed(() => (ignoredRootMediaCount.value > 0 ? 'text-[#9f6a00]' : 'text-accent-strong'));
 const homeSetupNoticeTitle = computed(() =>
-  ignoredRootMediaCount.value > 0 ? 'Files in the gallery root are being ignored' : 'No folders found yet'
+  ignoredRootMediaCount.value > 0 ? t('home.setup.titleIgnored') : t('home.setup.titleEmpty')
 );
 const homeSetupNoticeDescription = computed(() => {
   if (ignoredRootMediaCount.value > 0) {
-    const supportedFileLabel = ignoredRootMediaCount.value === 1 ? 'supported file is' : 'supported files are';
-    return `${formatCount(ignoredRootMediaCount.value)} ${supportedFileLabel} being ignored in the gallery root. Move them into a folder inside your gallery root, such as example-album, to create App Folders. Files placed directly in the gallery root are ignored.`;
+    const count = formatCount(ignoredRootMediaCount.value);
+    return ignoredRootMediaCount.value === 1
+      ? t('home.setup.descriptionIgnoredOne', { count })
+      : t('home.setup.descriptionIgnoredOther', { count });
   }
 
-  return 'Create a folder inside your gallery root, such as example-album, and place photos or videos in it to create your first App Folder. Files placed directly in the gallery root are ignored.';
+  return t('home.setup.descriptionEmpty');
 });
 const homeSetupNoticeStyle = computed(() =>
   ignoredRootMediaCount.value > 0
     ? 'background: radial-gradient(circle at top right, rgba(210,161,51,0.16), transparent 38%), linear-gradient(180deg, color-mix(in srgb, var(--surface) 92%, #fff4d1 8%) 0%, color-mix(in srgb, var(--surface) 88%, #ffeab1 12%) 100%); border-color: color-mix(in srgb, var(--border) 70%, #d2a133 30%);'
-    : 'background: radial-gradient(circle at top right, rgba(0,149,246,0.12), transparent 38%), linear-gradient(180deg, var(--surface) 0%, color-mix(in srgb, var(--surface) 92%, var(--accent) 8%) 100%); border-color: color-mix(in srgb, var(--border) 78%, var(--accent) 22%);'
+    : 'background: radial-gradient(circle at top right, rgba(var(--accent-rgb),0.12), transparent 38%), linear-gradient(180deg, var(--surface) 0%, color-mix(in srgb, var(--surface) 92%, var(--accent) 8%) 100%); border-color: color-mix(in srgb, var(--border) 78%, var(--accent) 22%);'
 );
 const homeScanDisabled = computed(
   () =>
@@ -402,12 +478,13 @@ const homeScanDisabled = computed(
     requestingHomeScan.value
 );
 const canManageLibrary = computed(() => authStore.canManageLibrary);
+const showConnectSource = computed(() => authStore.canAccessSettings && sourcesStore.hasVisiblePosts === false && !sourcesStore.items.some(source => source.syncing) && !appStore.isScanning);
 const homeScanButtonLabel = computed(() => {
   if (appStore.isScanning || requestingHomeScan.value) {
-    return 'Scanning library...';
+    return t('home.setup.scanning');
   }
 
-  return 'Run Scan Library';
+  return t('home.setup.runScan');
 });
 const homeScanNote = computed(() => {
   if (appStore.isLibraryUnavailable) {
@@ -415,46 +492,31 @@ const homeScanNote = computed(() => {
   }
 
   if (appStore.isLibraryRebuildRequired) {
-    return 'Rebuild the library index first because the gallery location changed.';
+    return t('home.setup.noteRebuild');
   }
 
   if (!authStore.canManageLibrary) {
-    return 'An admin session needs to run the next scan before new folders or moved media will appear here.';
+    return t('home.setup.noteAdmin');
   }
 
   if (appStore.isScanning || requestingHomeScan.value) {
-    return 'Scanning the gallery now and refreshing the Home feed when it finishes.';
+    return t('home.setup.noteScanning');
   }
 
-  return 'Run a scan after adding folders or moving files so the library can index them.';
+  return t('home.setup.noteIdle');
 });
-const initialScanPhaseLabel = computed(() => getScanPhaseLabel(appStore.stats?.scan ?? null));
+const initialScanPhaseLabel = computed(() => {
+  const scan = appStore.stats?.scan ?? null;
+  return getActiveScanStateLabel(scan) ?? getScanPhaseLabel(scan);
+});
 const initialScanStats = computed(() => getInitialScanStats(appStore.stats?.scan ?? null));
 const scanDescription = computed(() => {
   const scan = appStore.stats?.scan;
-  return scan ? getScanSummary(scan) : 'Preparing scan status...';
+  return scan ? getScanSummary(scan) : t('home.initialScan.preparing');
 });
 const scanActionLine = computed(() => getScanActionLine(appStore.stats?.scan ?? null));
 
-function wait(milliseconds: number) {
-  return new Promise((resolve) => window.setTimeout(resolve, milliseconds));
-}
 
-async function warmScanStatus() {
-  for (let attempt = 0; attempt < 12; attempt += 1) {
-    await wait(attempt === 0 ? 150 : 250);
-
-    try {
-      await appStore.fetchStats({ background: true });
-    } catch {
-      // The rescan request may win the race; keep polling until scan state flips or the request finishes.
-    }
-
-    if (appStore.stats?.scan.isScanning) {
-      return;
-    }
-  }
-}
 
 async function selectMode(mode: FeedMode) {
   await feedStore.setMode(mode);
@@ -515,8 +577,9 @@ async function retryFeedFolderStory() {
 }
 
 function updateHomeLayout() {
+  isDesktopHomeLayout.value = window.innerWidth >= 768;
   const layoutWidth = homeLayoutElement.value?.clientWidth ?? window.innerWidth;
-  isCompactHomeLayout.value = layoutWidth <= HOME_RIGHT_RAIL_BREAKPOINT;
+  isCompactHomeLayout.value = layoutWidth <= HOME_RIGHT_RAIL_BREAKPOINT || window.innerHeight > window.innerWidth;
 }
 
 async function runHomeScan() {
@@ -527,14 +590,18 @@ async function runHomeScan() {
   requestingHomeScan.value = true;
   homeScanError.value = null;
 
+  const surface = (router?.currentRoute.value.fullPath ?? '/');
   try {
     const request = triggerManualScan();
-    void warmScanStatus();
-    await request;
+    appStore.scanStatusPending();
+    const response = await request;
+    appStore.showScanCompletion(response?.lastScan ?? null,
+      homeMounted && router?.currentRoute.value.fullPath === surface ? surface : null);
+    await appStore.refreshScanProgress();
     await appStore.fetchStats({ background: true });
     await Promise.all([foldersStore.fetchFolders(true), feedStore.loadInitial(true), momentsStore.fetchMoments(true)]);
   } catch (error) {
-    homeScanError.value = error instanceof Error ? error.message : 'Unable to start a library scan.';
+    homeScanError.value = error instanceof Error ? error.message : t('home.setup.scanError');
   } finally {
     requestingHomeScan.value = false;
   }
@@ -548,9 +615,8 @@ onMounted(async () => {
       updateHomeLayout();
     });
     homeLayoutResizeObserver.observe(homeLayoutElement.value);
-  } else {
-    window.addEventListener('resize', updateHomeLayout);
   }
+  window.addEventListener('resize', updateHomeLayout);
 
   if (!appStore.stats) {
     await appStore.fetchStats().catch(() => {});
@@ -561,18 +627,37 @@ onMounted(async () => {
   }
 
   feedStore.initializeMode(appStore.defaultHomeFeedMode);
+  if (sourcesStore.allContentUnavailable) return;
   await Promise.all([feedStore.loadInitial(), momentsStore.fetchMoments()]);
 });
 
 watch(
-  () => [appStore.stats?.indexedImages ?? 0, appStore.stats?.folders ?? 0] as const,
-  async ([indexedImages, folderCount]) => {
-    if (appStore.isLibraryUnavailable) {
-      return;
+  () => sourcesStore.allContentUnavailable,
+  async (unavailable, wasUnavailable) => {
+    if (!unavailable && wasUnavailable && !appStore.isLibraryUnavailable) {
+      await Promise.all([feedStore.loadInitial(true), momentsStore.fetchMoments(true)]);
     }
+  }
+);
 
-    if (folderCount > 0 && folderCount !== foldersStore.items.length) {
-      await foldersStore.fetchFolders(true);
+// A mixed library may have several pages of offline-source metadata before its
+// first usable local post. Keep one initial loading state while finding it.
+watch(
+  () => [sourcesStore.initialized, showSourceOutageState.value, visibleFeedItems.value.length,
+    feedStore.initialized, feedStore.loading, feedStore.hasMore, feedStore.error] as const,
+  async ([sourcesReady, unavailable, visibleCount, feedReady, loading, hasMore, error]) => {
+    if (!appStore.isLibraryUnavailable && sourcesReady && !unavailable && visibleCount === 0 && feedReady && !loading && hasMore && !error) {
+      await feedStore.loadMore();
+    }
+  },
+  { immediate: true }
+);
+
+watch(
+  () => appStore.stats?.indexedImages ?? 0,
+  async (indexedImages) => {
+    if (appStore.isLibraryUnavailable || sourcesStore.allContentUnavailable) {
+      return;
     }
 
     if (indexedImages > 0 && feedStore.items.length === 0 && !feedStore.loading) {
@@ -602,6 +687,12 @@ watch(
 );
 
 watch(
+  () => appStore.lastOpenedFolderSlug,
+  (slug) => { if (slug) void foldersStore.ensureSummary(slug).catch(() => {}); },
+  { immediate: true }
+);
+
+watch(
   () => momentsStore.items.map((item) => item.id),
   (ids) => {
     if (activeRailViewerId.value && !ids.includes(activeRailViewerId.value)) {
@@ -622,8 +713,46 @@ watch(
 );
 
 onUnmounted(() => {
+  homeMounted = false;
   homeLayoutResizeObserver?.disconnect();
   homeLayoutResizeObserver = null;
   window.removeEventListener('resize', updateHomeLayout);
 });
 </script>
+
+<style scoped>
+@media (width > 768px) {
+  .home-layout__header {
+    row-gap: 1.5rem;
+  }
+
+  .home-layout__stories {
+    margin-bottom: 0;
+  }
+
+  .home-layout__stories .story-rail {
+    padding-block: 0.28125rem 0.875rem;
+  }
+
+  .home-layout__stories .story-rail__track {
+    gap: 0.875rem;
+    padding-inline: 0.5625rem;
+  }
+
+  .home-layout__stories .story-rail__button {
+    width: 5.625rem;
+    min-width: 0;
+    gap: 0.03125rem;
+  }
+
+  .home-layout__stories .story-rail__ring,
+  .home-layout__stories .story-rail__ring-inner {
+    padding: 0.234375rem;
+  }
+
+  .home-layout__stories .story-rail__label {
+    max-width: 100%;
+    line-height: 1rem;
+  }
+}
+</style>

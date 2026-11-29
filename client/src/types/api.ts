@@ -3,6 +3,7 @@ import type { SupportedLocale } from '../locales';
 export type FeedMode = 'recent' | 'rediscover' | 'random';
 export type ReelsFeedMode = 'recommended' | 'recent' | 'random';
 export type FolderImageOrder = 'newest' | 'oldest';
+export type FolderDirectorySort = 'recent-desc' | 'images-desc' | 'name-asc' | 'name-desc' | 'path-asc';
 export type NestedFolderTitleFormat = 'folder' | 'parent-plus-folder';
 export type FeedRailKind = 'moments' | 'highlights';
 export type StoryCapsulePresentation = 'avatar' | 'highlight';
@@ -69,6 +70,8 @@ export interface PostMediaItem {
   thumbnailUrl: string;
   previewUrl: string;
   playbackStrategy?: 'preview' | 'original' | null;
+  videoPlaybackSource?: 'original' | 'preview';
+  videoPlaybackUrl?: string;
   originalUrl?: string;
   mimeType?: string;
   fileSize?: number;
@@ -77,10 +80,18 @@ export interface PostMediaItem {
 }
 
 export interface FeedItem {
+  sourceId?: number | null;
+  sourceKind?: 'local' | 'immich';
+  sourceName?: string;
+  canWriteOriginals?: boolean;
+  homeFeedImageQuality?: 'standard' | 'high';
+  originalDownloadsAllowed?: boolean;
   id: number;
   folderId: number;
   folderSlug: string;
   folderName: string;
+  folderAvatarUrl?: string | null;
+  folderHasAvatarStory?: boolean;
   folderParentName?: string | null;
   folderPath: string;
   folderBreadcrumb: string | null;
@@ -96,6 +107,8 @@ export interface FeedItem {
   isAnimated?: boolean | null;
   thumbnailUrl: string;
   previewUrl: string;
+  videoPlaybackSource?: 'original' | 'preview';
+  videoPlaybackUrl?: string;
   sortTimestamp: number;
   takenAt: number | null;
   isSaved?: boolean;
@@ -126,6 +139,11 @@ export interface PlaceDetail extends PlaceSummary {
 }
 
 export interface FolderSummary {
+  canDeleteSourceFolder?: boolean;
+  sourceId?: number | null;
+  sourceKind?: 'local' | 'immich';
+  sourceName?: string;
+  canWriteOriginals?: boolean;
   id: number;
   slug: string;
   name: string;
@@ -139,6 +157,22 @@ export interface FolderSummary {
   hasAvatarStory?: boolean;
   avatarImageId: number | null;
   avatarUrl: string | null;
+}
+
+export interface FolderDirectoryQuery {
+  page?: number;
+  limit?: number;
+  q?: string;
+  pathPrefix?: string;
+  sort?: FolderDirectorySort;
+}
+
+export interface FolderDirectoryPayload {
+  items: FolderSummary[];
+  page: number;
+  limit: number;
+  total: number;
+  hasMore: boolean;
 }
 
 export interface ImageExifData {
@@ -171,6 +205,7 @@ export interface PaginatedReels {
   limit: number;
   total: number;
   hasMore: boolean;
+  nextCursor?: string | null;
 }
 
 export interface RailCapsule {
@@ -327,6 +362,8 @@ export interface SharedFeedItem {
   isAnimated?: boolean | null;
   thumbnailUrl: string;
   previewUrl: string;
+  videoPlaybackSource?: 'original' | 'preview';
+  videoPlaybackUrl?: string;
   sortTimestamp: number;
   postType?: PostType;
   itemCount?: number;
@@ -349,6 +386,8 @@ export interface SharedImageDetail {
   isAnimated?: boolean | null;
   thumbnailUrl: string;
   previewUrl: string;
+  videoPlaybackSource?: 'original' | 'preview';
+  videoPlaybackUrl?: string;
   sortTimestamp: number;
   nextImageId: number | null;
   previousImageId: number | null;
@@ -506,6 +545,7 @@ export interface LikeMutationResult {
 
 export interface ScanRunSummary {
   id: number;
+  source_id?: number | null;
   started_at: string;
   finished_at: string | null;
   status: string;
@@ -516,6 +556,15 @@ export interface ScanRunSummary {
   error_text: string | null;
   warning_count: number;
   warning_text: string | null;
+}
+
+export type ScanControl = 'pause' | 'resume' | 'cancel';
+export type ScanOperationState = 'queued' | 'running' | 'pausing' | 'paused' | 'cancelling' | 'completed' | 'cancelled' | 'failed';
+
+export interface ScanOperationStatus {
+  id?: string;
+  state: ScanOperationState;
+  controls: ScanControl[];
 }
 
 export interface ScanProgress {
@@ -543,6 +592,8 @@ export interface ScanProgress {
   currentPhaseMessage: string | null;
   currentFolder: string | null;
   lastCompletedScan: ScanRunSummary | null;
+  recentIssues?: ScanRunSummary[];
+  operation?: ScanOperationStatus;
 }
 
 export interface ManualScanResult {
@@ -598,10 +649,17 @@ export interface AppStatus {
   };
 }
 
+export interface HeicImportSetting {
+  enabled: boolean;
+  managedByEnvironment: boolean;
+  libraryWorkPending: boolean;
+}
+
 export interface AppStats extends AppStatus {
   deletedImages: number;
   thumbnailCount: number;
   previewCount: number;
+  videoDeliveryMode: 'streaming' | 'previews';
   excludedFolders: ExcludedFoldersSettings;
   storage: AppStatus['storage'] & {
     usingInMemoryDatabase: boolean;
@@ -612,6 +670,17 @@ export interface AppStats extends AppStatus {
     lastSuccessfulGalleryRoot: string | null;
     legacyDerivativeMigrationPending: boolean;
     pendingDerivativeMigrationRows: number;
+  };
+  deletionRecovery: {
+    failedCount: number;
+    failures: Array<{
+      journalName: string;
+      operationId: string | null;
+      postId: number | null;
+      folderSlug: string | null;
+      createdAt: string | null;
+      message: string;
+    }>;
   };
   lastScan: ScanRunSummary | null;
 }
@@ -632,6 +701,7 @@ export interface AuthCapabilities {
 
 export interface AuthStatus {
   enabled: boolean;
+  publicDemoMode?: boolean;
   authenticated: boolean;
   role: AuthRole;
   accessMode: ViewerAccessMode;

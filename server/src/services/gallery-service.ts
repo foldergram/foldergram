@@ -1,6 +1,11 @@
+import { databaseManager } from '../db/database.js';
+import { checkLocalSourceDirectory, getLocalSource, isImmichSource, isSourceVisible, resolveLocalPath } from '../sources/local-source.js';
+import { maintenanceOperationLock } from './maintenance-operation-lock.js';
+import { imageBelongsToFolder } from '../immich/media.js';
 import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
 import path from 'node:path';
+import { isHeicFile, isHeicMimeType } from '../utils/image-utils.js';
 
 import {
   ALLOW_DOWNLOADS_SETTING_KEY,
@@ -37,6 +42,7 @@ import type {
   CollectionMembershipRecord,
   CollectionSummaryRecord,
   FeedImage,
+  FolderDirectoryQuery,
   FolderImageOrder,
   NestedFolderTitleFormat,
   FolderRecord,
@@ -48,6 +54,7 @@ import type {
   PlaybackStrategy,
   PostMediaItem,
   PostRecord,
+  ReelsFeedMode,
   SharedFeedItem,
   SharedFolderSummary,
   SharedImageDetail,
@@ -63,18 +70,27 @@ import { buildMonthDayKey, countFeedBursts, diversifyFeedCandidates, groupFeedBu
 import { shouldPreferMomentRail, type FeedRailKind } from '../utils/feed-rail-utils.js';
 import { parseNestedFolderTitleFormatSetting, serializeNestedFolderTitleFormatSetting } from '../utils/folder-title-format.js';
 import { countSupportedRootMediaFiles } from '../utils/gallery-root-utils.js';
+import { getHeicImportSetting } from './heic/import-setting.js';
 import { resolveOriginalPath } from '../utils/media-paths.js';
 import { getLeafPathName, getParentRelativePath, getPathBreadcrumb } from '../utils/path-utils.js';
-import { buildReelQueue, shuffleReelCandidates, type ReelAffinitySignals } from '../utils/reels-utils.js';
+import { measureOperation } from '../utils/perf-timing.js';
+import {
+  buildReelQueue,
+  decodeReelCursor,
+  encodeReelCursor,
+  getReelSignalsFingerprint,
+  normalizeReelAffinitySignals,
+  type ReelAffinitySignals
+} from '../utils/reels-utils.js';
 import { parseTreatStoriesAsFoldersSetting, serializeTreatStoriesAsFoldersSetting } from '../utils/stories-utils.js';
-import { scannerService } from './scanner-service.js';
-import { storageService } from './storage-service.js';
+import { resolveVideoPlaybackSource, type VideoDeliveryContext, type VideoPlaybackSource } from '../utils/video-playback-policy.js';
 import { geodataService, placeResolutionService } from './place-service.js';
 import { permanentDeletionService } from './permanent-deletion-service.js';
+import { scannerService } from './scanner-service.js';
+import { storageService } from './storage-service.js';
 
 type FeedMode = 'recent' | 'rediscover' | 'random';
-type ReelsFeedMode = 'recommended' | 'recent' | 'random';
-type SupportedLocale = 'en' | 'es' | 'zh';
+type SupportedLocale = 'en' | 'es' | 'zh' | 'de';
 
 interface FeedCapsuleDefinition {
   id: string;
@@ -157,7 +173,7 @@ const HIGHLIGHT_FEED_OVERLAP_WINDOW = 18;
 const RAIL_COVER_CANDIDATE_LIMIT = 12;
 const FALLBACK_AVATAR_STORY_LIMIT = 10;
 const FALLBACK_AVATAR_STORY_ID = '__story-avatar-fallback__';
-const SUPPORTED_LOCALES = ['en', 'es', 'zh'] as const;
+const SUPPORTED_LOCALES = ['en', 'es', 'zh', 'de'] as const;
 
 interface PlaceRowFields {
   placeId?: number | null;
@@ -167,7 +183,7 @@ interface PlaceRowFields {
   placeIsApproximate?: number | null;
 }
 
-type IndexedFeedImage = FeedImage & PlaceRowFields & { playbackStrategy?: PlaybackStrategy | null };
+type IndexedFeedImage = FeedImage & PlaceRowFields & { playbackStrategy?: PlaybackStrategy | null; fileSize?: number | null };
 type IndexedImageDetail = ImageDetail & PlaceRowFields & { playbackStrategy?: PlaybackStrategy | null; exifJson?: string | null };
 type IndexedTrashImage = TrashImage & PlaceRowFields & { playbackStrategy?: PlaybackStrategy | null };
 type ScanSummaryRecord = ReturnType<typeof scanRunRepository.latestCompleted>;
@@ -214,6 +230,12 @@ function parseReelsFeedMode(value: string | null): ReelsFeedMode {
 
 function getDefaultReelsFeedMode(): ReelsFeedMode {
   return parseReelsFeedMode(appSettingsRepository.get(REELS_FEED_DEFAULT_MODE_SETTING_KEY));
+}
+
+function resolveReelsSessionSeed(seed?: number): number {
+  return Number.isFinite(seed)
+    ? Number(seed)
+    : Number(new Date().toISOString().slice(0, 10).replaceAll('-', ''));
 }
 
 function parseFolderImageOrder(value: string | null): FolderImageOrder {
@@ -283,6 +305,8 @@ function getDerivativeAssetVersion(): string | null {
 }
 
 function toPublicMediaUrl(basePath: '/thumbnails' | '/previews', relativePath: string, version?: string | null): string {
+  const remote = /^immich\/(\d+)\/assets\/([a-zA-Z0-9-]+)\/(thumbnail|preview)$/.exec(relativePath);
+  if (remote) return `/api/remote-media/${remote[1]}/${remote[2]}/${remote[3]}`;
   const encodedSegments = relativePath.split('/').map(encodeURIComponent).join('/');
   if (!version) {
     return `${basePath}/${encodedSegments}`;
@@ -316,15 +340,45 @@ function buildPreviewUrl(
     id: number;
     mediaType: MediaType;
     previewUrl: string;
+    videoPlaybackSource?: VideoPlaybackSource | null;
   },
   useOriginalForImages = false,
   version?: string | null
 ): string {
-  if (useOriginalForImages && image.mediaType === 'image') {
+  if (image.previewUrl.startsWith('immich/')) return toPublicMediaUrl('/previews', image.previewUrl, version);
+  if (image.mediaType === 'image') {
+    return useOriginalForImages
+      ? buildOriginalUrl(image.id)
+      : toPublicMediaUrl('/previews', image.previewUrl, version);
+  }
+
+  if (image.videoPlaybackSource === 'original') {
     return buildOriginalUrl(image.id);
   }
 
   return toPublicMediaUrl('/previews', image.previewUrl, version);
+}
+
+function getVideoPlaybackSource(image: {
+  mediaType: MediaType;
+  filename?: string | null;
+  fileSize?: number | null;
+  width?: number | null;
+  height?: number | null;
+  playbackStrategy?: PlaybackStrategy | null;
+}, context: VideoDeliveryContext = 'normal'): VideoPlaybackSource | null {
+  if (image.mediaType !== 'video') {
+    return null;
+  }
+
+  return resolveVideoPlaybackSource({
+    mediaType: image.mediaType,
+    extension: path.extname(image.filename ?? ''),
+    fileSize: image.fileSize,
+    width: image.width,
+    height: image.height,
+    playbackStrategy: image.playbackStrategy
+  }, context);
 }
 
 function mapPlaceSummaryFromRow(image: PlaceRowFields) {
@@ -342,18 +396,18 @@ function mapPlaceSummaryFromRow(image: PlaceRowFields) {
 }
 
 function resolveOriginalMediaFile(id: number): { path: string; filename: string } | null {
-  if (!storageService.getState().libraryAvailable || scannerService.isLibraryRebuildRequired()) {
+  if (!storageService.getState().libraryAvailable) {
     return null;
   }
 
   const detail = imageRepository.getById(id);
-  if (!detail || detail.is_deleted || detail.is_trashed) {
+  if (!detail || isImmichSource(detail.source_id) || !isSourceVisible(detail.source_id) || detail.is_deleted || detail.is_trashed || scannerService.isLibraryRebuildRequired(detail.source_id)) {
     return null;
   }
 
   let resolvedPath: string;
   try {
-    resolvedPath = resolveOriginalPath(detail.relative_path);
+    resolvedPath = resolveOriginalPath(detail.relative_path, detail.source_id);
   } catch {
     return null;
   }
@@ -366,14 +420,6 @@ function resolveOriginalMediaFile(id: number): { path: string; filename: string 
     path: resolvedPath,
     filename: detail.filename
   };
-}
-
-function resolveIndexedOriginalPath(relativePath: string): string | null {
-  try {
-    return resolveOriginalPath(relativePath);
-  } catch {
-    return null;
-  }
 }
 
 function resolveWithinRoot(rootPath: string, targetPath: string): string | null {
@@ -467,92 +513,103 @@ async function removeDirectoryTree(targetPath: string | null): Promise<void> {
   }
 }
 
-function countDerivativeFilesOnDisk(rootPath: string): number {
-  try {
-    const entries = fs.readdirSync(rootPath, { withFileTypes: true });
-    let count = 0;
-
-    for (const entry of entries) {
-      const entryPath = path.join(rootPath, entry.name);
-
-      if (entry.isDirectory()) {
-        count += countDerivativeFilesOnDisk(entryPath);
-        continue;
-      }
-
-      if (entry.isFile() && entry.name !== '.gitkeep') {
-        count += 1;
-      }
-    }
-
-    return count;
-  } catch (error) {
-    const filesystemError = error as NodeJS.ErrnoException;
-    if (filesystemError.code === 'ENOENT') {
-      return 0;
-    }
-
-    throw error;
-  }
-}
-
 function isSameOrDescendantFolderPath(rootFolderPath: string, candidateFolderPath: string): boolean {
   return candidateFolderPath === rootFolderPath || candidateFolderPath.startsWith(`${rootFolderPath}/`);
 }
 
-function getParentFolderDisplayName(folderPath: string): string | null {
+function getParentFolderDisplayName(folderPath: string, parentNames?: Map<string, string>, sourceId?: number | null): string | null {
   const parentFolderPath = getParentRelativePath(folderPath);
-  if (!parentFolderPath) {
-    return null;
-  }
-
-  const parentFolder = folderRepository.getByFolderPath(parentFolderPath);
-  if (parentFolder?.name.trim()) {
-    return parentFolder.name.trim();
-  }
-
-  return getLeafPathName(parentFolderPath);
+  if (!parentFolderPath) return null;
+  if (parentNames) return parentNames.get(parentFolderPath)?.trim() || getLeafPathName(parentFolderPath);
+  const parentFolder = folderRepository.getByFolderPath(parentFolderPath, sourceId ?? undefined);
+  return parentFolder?.name.trim() || getLeafPathName(parentFolderPath);
 }
 
-function mapFeedImage(image: IndexedFeedImage, derivativeVersion = getDerivativeAssetVersion()): FeedImage {
-  const { playbackStrategy, placeId, placeSlug, placeName, placeKind, placeIsApproximate, isSaved, mediaItems, itemCount, ...rest } = image as any;
+function getParentNamesBySource<T>(items: T[], getSourceId: (item: T) => number | null | undefined, getPath: (item: T) => string) {
+  const pathsBySource = new Map<number | null | undefined, Set<string>>();
+  for (const item of items) {
+    const parent = getParentRelativePath(getPath(item));
+    if (!parent) continue;
+    const id = getSourceId(item);
+    const paths = pathsBySource.get(id) ?? new Set<string>();
+    paths.add(parent);
+    pathsBySource.set(id, paths);
+  }
+  return new Map([...pathsBySource].map(([sourceId, paths]) => [sourceId, folderRepository.getNamesByFolderPaths([...paths], sourceId ?? undefined)]));
+}
+
+function buildVideoPlaybackUrl(id: number, policy: FeedImage['videoDeliveryPolicy'], shared = false): string | undefined {
+  if (policy !== 'streaming') return;
+  return (shared ? '/api/share/images/' : '/api/videos/') + id + '/playback';
+}
+
+function mapFeedImage(image: IndexedFeedImage, derivativeVersion = getDerivativeAssetVersion(), parentNames?: Map<string, string>): FeedImage {
+  const { playbackStrategy, videoDeliveryPolicy, fileSize, placeId, placeSlug, placeName, placeKind, placeIsApproximate, isSaved, mediaItems, itemCount, ...rest } = image as any;
+  const representativeMediaItem = mediaItems?.[0];
+  const representativeImageId = representativeMediaItem?.imageId ?? rest.id;
+  const videoPlaybackSource = getVideoPlaybackSource({
+    mediaType: rest.mediaType,
+    filename: rest.filename,
+    fileSize,
+    width: rest.width,
+    height: rest.height,
+    playbackStrategy
+  });
   return {
     ...rest,
+    canWriteOriginals: rest.canWriteOriginals === undefined ? undefined : Boolean(rest.canWriteOriginals),
+    originalDownloadsAllowed: rest.originalDownloadsAllowed === undefined ? true : Boolean(rest.originalDownloadsAllowed),
     postType: rest.postType ?? 'single',
     carouselTitle: rest.postType === 'carousel' && rest.sourcePath ? getLeafPathName(rest.sourcePath) : null,
     isAnimated: Boolean(rest.isAnimated),
     isSaved: Boolean(isSaved),
-    folderParentName: getParentFolderDisplayName(rest.folderPath),
-    folderBreadcrumb: getPathBreadcrumb(rest.folderPath),
+    folderParentName: rest.sourceKind === 'immich' ? null : getParentFolderDisplayName(rest.folderPath, parentNames, rest.sourceId),
+    folderBreadcrumb: rest.sourceKind === 'immich' ? 'Immich' : [rest.sourceName && rest.sourceName !== 'Primary gallery' ? rest.sourceName : null, getPathBreadcrumb(rest.folderPath)].filter(Boolean).join(' / ') || null,
     thumbnailUrl: toPublicMediaUrl('/thumbnails', rest.thumbnailUrl, derivativeVersion),
     previewUrl: buildPreviewUrl({
-      id: rest.id,
+      id: representativeImageId,
       mediaType: rest.mediaType,
-      previewUrl: rest.previewUrl
+      previewUrl: rest.previewUrl,
+      videoPlaybackSource
     }, false, derivativeVersion),
+    videoPlaybackSource: videoPlaybackSource ?? undefined,
+    videoPlaybackUrl: buildVideoPlaybackUrl(representativeImageId, videoDeliveryPolicy),
     place: mapPlaceSummaryFromRow({ placeId, placeSlug, placeName, placeKind, placeIsApproximate }),
-    mediaItems: (mediaItems ?? []).map((item: any) => ({
-      imageId: item.imageId,
-      position: item.position,
-      filename: item.filename,
-      mediaType: item.mediaType,
-      width: item.width,
-      height: item.height,
-      durationMs: item.durationMs,
-      isAnimated: Boolean(item.isAnimated),
-      thumbnailUrl: toPublicMediaUrl('/thumbnails', item.thumbnailUrl, derivativeVersion),
-      previewUrl: buildPreviewUrl({
-        id: item.imageId,
+    mediaItems: (mediaItems ?? []).map((item: any) => {
+      const itemPlaybackSource = getVideoPlaybackSource({
         mediaType: item.mediaType,
-        previewUrl: item.previewUrl
-      }, false, derivativeVersion),
-      originalUrl: buildOriginalUrl(item.imageId),
-      playbackStrategy: item.playbackStrategy ?? 'preview',
-      mimeType: item.mimeType,
-      fileSize: item.fileSize,
-      relativePath: item.relativePath,
-      exif: item.exif ?? null
-    })),
+        filename: item.filename,
+        fileSize: item.fileSize,
+        width: item.width,
+        height: item.height,
+        playbackStrategy: item.playbackStrategy
+      });
+      return {
+        imageId: item.imageId,
+        position: item.position,
+        filename: item.filename,
+        mediaType: item.mediaType,
+        width: item.width,
+        height: item.height,
+        durationMs: item.durationMs,
+        isAnimated: Boolean(item.isAnimated),
+        thumbnailUrl: toPublicMediaUrl('/thumbnails', item.thumbnailUrl, derivativeVersion),
+        previewUrl: buildPreviewUrl({
+          id: item.imageId,
+          mediaType: item.mediaType,
+          previewUrl: item.previewUrl,
+          videoPlaybackSource: itemPlaybackSource
+        }, false, derivativeVersion),
+        originalUrl: buildOriginalUrl(item.imageId),
+        playbackStrategy: item.playbackStrategy ?? 'preview',
+        videoPlaybackSource: itemPlaybackSource ?? undefined,
+        videoPlaybackUrl: buildVideoPlaybackUrl(item.imageId, item.videoDeliveryPolicy),
+        mimeType: item.mimeType,
+        fileSize: item.fileSize,
+        relativePath: item.relativePath,
+        exif: item.exif ?? null
+      };
+    }),
     itemCount: itemCount ?? (mediaItems ? mediaItems.length : 1)
   };
 }
@@ -580,7 +637,16 @@ function mapSharedMediaItem(item: PostMediaItem, derivativeVersion: string | nul
     isAnimated: Boolean(item.isAnimated),
     thumbnailUrl: buildShareThumbnailUrl(item.imageId, derivativeVersion),
     previewUrl: buildSharePreviewUrl(item.imageId, derivativeVersion),
+    videoPlaybackUrl: buildVideoPlaybackUrl(item.imageId, item.videoDeliveryPolicy, true),
     playbackStrategy: item.playbackStrategy ?? 'preview',
+    videoPlaybackSource: getVideoPlaybackSource({
+      mediaType: item.mediaType,
+      filename: item.filename,
+      fileSize: item.fileSize,
+      width: item.width,
+      height: item.height,
+      playbackStrategy: item.playbackStrategy
+    }, 'share') ?? undefined,
     mimeType: item.mimeType,
     fileSize: item.fileSize
   };
@@ -604,6 +670,15 @@ function mapSharedFeedImage(image: IndexedFeedImage, derivativeVersion = getDeri
     isAnimated: Boolean(image.isAnimated),
     thumbnailUrl: buildShareThumbnailUrl(representativeImageId, derivativeVersion),
     previewUrl: buildSharePreviewUrl(representativeImageId, derivativeVersion),
+    videoPlaybackUrl: buildVideoPlaybackUrl(representativeImageId, image.videoDeliveryPolicy, true),
+    videoPlaybackSource: getVideoPlaybackSource({
+      mediaType: image.mediaType,
+      filename: image.filename,
+      fileSize: image.fileSize,
+      width: image.width,
+      height: image.height,
+      playbackStrategy: image.playbackStrategy
+    }, 'share') ?? undefined,
     sortTimestamp: image.sortTimestamp,
     postType: image.postType ?? 'single',
     itemCount: image.itemCount ?? (mediaItems.length || 1),
@@ -612,49 +687,77 @@ function mapSharedFeedImage(image: IndexedFeedImage, derivativeVersion = getDeri
 }
 
 function mapImageDetail(image: IndexedImageDetail, derivativeVersion = getDerivativeAssetVersion()): ImageDetail {
-  const { playbackStrategy, exifJson, placeId, placeSlug, placeName, placeKind, placeIsApproximate, isSaved, mediaItems, itemCount, ...rest } = image as any;
-  const useOriginalForImages = appConfig.imageDetailSource === 'original';
+  const { playbackStrategy, videoDeliveryPolicy, exifJson, placeId, placeSlug, placeName, placeKind, placeIsApproximate, isSaved, mediaItems, itemCount, ...rest } = image as any;
+  const useOriginalForImages = appConfig.imageDetailSource === 'original'
+    && !isHeicFile(rest.filename)
+    && !isHeicMimeType(rest.mimeType);
   const representativeImageId = mediaItems?.[0]?.imageId ?? rest.id;
+  const videoPlaybackSource = getVideoPlaybackSource({
+    mediaType: rest.mediaType,
+    filename: rest.filename,
+    fileSize: rest.fileSize,
+    width: rest.width,
+    height: rest.height,
+    playbackStrategy
+  });
   return {
     ...rest,
+    canWriteOriginals: rest.canWriteOriginals === undefined ? undefined : Boolean(rest.canWriteOriginals),
+    originalDownloadsAllowed: rest.originalDownloadsAllowed === undefined ? true : Boolean(rest.originalDownloadsAllowed),
     postType: rest.postType ?? 'single',
     carouselTitle: rest.postType === 'carousel' && rest.sourcePath ? getLeafPathName(rest.sourcePath) : null,
     isAnimated: Boolean(rest.isAnimated),
     isSaved: Boolean(isSaved),
     exif: deserializeImageExifData(exifJson),
-    folderParentName: getParentFolderDisplayName(rest.folderPath),
-    folderBreadcrumb: getPathBreadcrumb(rest.folderPath),
+    folderParentName: rest.sourceKind === 'immich' ? null : getParentFolderDisplayName(rest.folderPath, undefined, rest.sourceId),
+    folderBreadcrumb: rest.sourceKind === 'immich' ? 'Immich' : [rest.sourceName && rest.sourceName !== 'Primary gallery' ? rest.sourceName : null, getPathBreadcrumb(rest.folderPath)].filter(Boolean).join(' / ') || null,
     thumbnailUrl: toPublicMediaUrl('/thumbnails', rest.thumbnailUrl, derivativeVersion),
     previewUrl: buildPreviewUrl({
       id: representativeImageId,
       mediaType: rest.mediaType,
-      previewUrl: rest.previewUrl
+      previewUrl: rest.previewUrl,
+      videoPlaybackSource
     }, useOriginalForImages, derivativeVersion),
     originalUrl: buildOriginalUrl(representativeImageId),
     playbackStrategy,
+    videoPlaybackSource: videoPlaybackSource ?? undefined,
+    videoPlaybackUrl: buildVideoPlaybackUrl(representativeImageId, videoDeliveryPolicy),
     place: mapPlaceSummaryFromRow({ placeId, placeSlug, placeName, placeKind, placeIsApproximate }),
-    mediaItems: (mediaItems ?? []).map((item: any) => ({
-      imageId: item.imageId,
-      position: item.position,
-      filename: item.filename,
-      mediaType: item.mediaType,
-      width: item.width,
-      height: item.height,
-      durationMs: item.durationMs,
-      isAnimated: Boolean(item.isAnimated),
-      thumbnailUrl: toPublicMediaUrl('/thumbnails', item.thumbnailUrl, derivativeVersion),
-      previewUrl: buildPreviewUrl({
-        id: item.imageId,
+    mediaItems: (mediaItems ?? []).map((item: any) => {
+      const itemPlaybackSource = getVideoPlaybackSource({
         mediaType: item.mediaType,
-        previewUrl: item.previewUrl
-      }, false, derivativeVersion),
-      originalUrl: buildOriginalUrl(item.imageId),
-      playbackStrategy: item.playbackStrategy ?? 'preview',
-      mimeType: item.mimeType,
-      fileSize: item.fileSize,
-      relativePath: item.relativePath,
-      exif: item.exif ?? null
-    })),
+        filename: item.filename,
+        fileSize: item.fileSize,
+        width: item.width,
+        height: item.height,
+        playbackStrategy: item.playbackStrategy
+      });
+      return {
+        imageId: item.imageId,
+        position: item.position,
+        filename: item.filename,
+        mediaType: item.mediaType,
+        width: item.width,
+        height: item.height,
+        durationMs: item.durationMs,
+        isAnimated: Boolean(item.isAnimated),
+        thumbnailUrl: toPublicMediaUrl('/thumbnails', item.thumbnailUrl, derivativeVersion),
+        previewUrl: buildPreviewUrl({
+          id: item.imageId,
+          mediaType: item.mediaType,
+          previewUrl: item.previewUrl,
+          videoPlaybackSource: itemPlaybackSource
+        }, false, derivativeVersion),
+        originalUrl: buildOriginalUrl(item.imageId),
+        playbackStrategy: item.playbackStrategy ?? 'preview',
+        videoPlaybackSource: itemPlaybackSource ?? undefined,
+        videoPlaybackUrl: buildVideoPlaybackUrl(item.imageId, item.videoDeliveryPolicy),
+        mimeType: item.mimeType,
+        fileSize: item.fileSize,
+        relativePath: item.relativePath,
+        exif: item.exif ?? null
+      };
+    }),
     itemCount: itemCount ?? (mediaItems ? mediaItems.length : 1)
   };
 }
@@ -678,6 +781,15 @@ function mapSharedImageDetail(image: IndexedImageDetail, derivativeVersion = get
     isAnimated: Boolean(image.isAnimated),
     thumbnailUrl: buildShareThumbnailUrl(representativeImageId, derivativeVersion),
     previewUrl: buildSharePreviewUrl(representativeImageId, derivativeVersion),
+    videoPlaybackUrl: buildVideoPlaybackUrl(representativeImageId, image.videoDeliveryPolicy, true),
+    videoPlaybackSource: getVideoPlaybackSource({
+      mediaType: image.mediaType,
+      filename: image.filename,
+      fileSize: image.fileSize,
+      width: image.width,
+      height: image.height,
+      playbackStrategy: image.playbackStrategy
+    }, 'share') ?? undefined,
     sortTimestamp: image.sortTimestamp,
     nextImageId: image.nextImageId,
     previousImageId: image.previousImageId,
@@ -695,20 +807,41 @@ function mapTrashImage(image: IndexedTrashImage, derivativeVersion = getDerivati
   };
 }
 
-function buildFolderSummary(folder: FolderSummaryRecord) {
+function buildFolderSummaries(folders: FolderSummaryRecord[]) {
+  const parentNames = getParentNamesBySource(folders, folder => folder.source_id, folder => folder.folder_path);
   const derivativeVersion = getDerivativeAssetVersion();
+  return folders.map((folder) => buildFolderSummary(folder, parentNames.get(folder.source_id), derivativeVersion));
+}
+
+function folderSourceMetadata(folder: FolderSummaryRecord) {
+  return {
+    sourceId: folder.source_id,
+    sourceKind: folder.source_kind,
+    sourceName: folder.source_name,
+    canDeleteSourceFolder: folder.source_managed_by === 'environment',
+    canWriteOriginals: folder.can_write_originals === undefined ? undefined : Boolean(folder.can_write_originals)
+  };
+}
+
+function folderBreadcrumb(folder: FolderSummaryRecord): string | null {
+  if (folder.source_kind === 'immich') return 'Immich';
+  return [folder.source_managed_by === 'settings' ? folder.source_name : null, getPathBreadcrumb(folder.folder_path)].filter(Boolean).join(' / ') || null;
+}
+
+function buildFolderSummary(folder: FolderSummaryRecord, parentNames?: Map<string, string>, derivativeVersion = getDerivativeAssetVersion()) {
   const hasPreloadedAvatarSummary =
     Object.hasOwn(folder, 'summary_avatar_image_id') || Object.hasOwn(folder, 'summary_avatar_thumbnail_path');
 
   if (hasPreloadedAvatarSummary) {
     return {
-      id: folder.id,
+      ...folderSourceMetadata(folder),
+    id: folder.id,
       slug: folder.slug,
       name: folder.name,
       description: folder.description,
-      parentFolderName: getParentFolderDisplayName(folder.folder_path),
+      parentFolderName: folder.source_kind === 'immich' ? null : getParentFolderDisplayName(folder.folder_path, parentNames, folder.source_id),
       folderPath: folder.folder_path,
-      breadcrumb: getPathBreadcrumb(folder.folder_path),
+      breadcrumb: folderBreadcrumb(folder),
       imageCount: folder.image_count,
       postCount: folder.post_count,
       videoCount: folder.video_count,
@@ -730,13 +863,14 @@ function buildFolderSummary(folder: FolderSummaryRecord) {
   }
 
   return {
+    ...folderSourceMetadata(folder),
     id: folder.id,
     slug: folder.slug,
     name: folder.name,
     description: folder.description,
-    parentFolderName: getParentFolderDisplayName(folder.folder_path),
+    parentFolderName: folder.source_kind === 'immich' ? null : getParentFolderDisplayName(folder.folder_path, parentNames, folder.source_id),
     folderPath: folder.folder_path,
-    breadcrumb: getPathBreadcrumb(folder.folder_path),
+    breadcrumb: folderBreadcrumb(folder),
     imageCount: folder.image_count,
     postCount: folder.post_count,
     videoCount: folder.video_count,
@@ -820,7 +954,16 @@ function formatMonthYear(date: Date): string {
 }
 
 function mapFeedItems(items: IndexedFeedImage[], derivativeVersion = getDerivativeAssetVersion()): FeedImage[] {
-  return items.map((item) => mapFeedImage(item, derivativeVersion));
+  const parentNames = getParentNamesBySource(items, item => item.sourceId, item => item.folderPath);
+  const metadata = new Map(folderRepository.getFeedFolderMetadata([...new Set(items.map((item) => item.folderId))]).map((folder) => [folder.id, folder]));
+  return items.map((item) => {
+    const folder = metadata.get(item.folderId);
+    return {
+      ...mapFeedImage(item, derivativeVersion, parentNames.get(item.sourceId)),
+      folderAvatarUrl: folder?.thumbnail_path ? toPublicMediaUrl('/thumbnails', folder.thumbnail_path, derivativeVersion) : null,
+      folderHasAvatarStory: Boolean(folder?.has_avatar_story)
+    };
+  });
 }
 
 function mapCollectionSummary(collection: CollectionSummaryRecord, derivativeVersion = getDerivativeAssetVersion()) {
@@ -1297,9 +1440,14 @@ function listFallbackAvatarStoryItems(
   };
 }
 
+function mediaIndexAvailable(): boolean {
+  if (storageService.getState().libraryAvailable) return true;
+  return Boolean(databaseManager.connection.prepare("SELECT 1 FROM media_sources WHERE kind='immich' AND enabled=1 AND status!='revoked' LIMIT 1").get());
+}
+
 export const galleryService = {
   getFeed(page: number, limit: number, mode: FeedMode = 'random', randomSeed?: number) {
-    if (!storageService.getState().libraryAvailable) {
+    if (!mediaIndexAvailable()) {
       return {
         mode,
         items: [],
@@ -1345,56 +1493,165 @@ export const galleryService = {
     };
   },
 
-  getReels(page: number, limit: number, mode: ReelsFeedMode = 'recommended', seed?: number, signals: ReelAffinitySignals = {}) {
-    if (!storageService.getState().libraryAvailable) {
-      return {
-        mode,
-        items: [],
-        page,
-        limit,
-        total: 0,
-        hasMore: false
-      };
+  getReels(
+    page: number,
+    limit: number,
+    mode: ReelsFeedMode = 'recommended',
+    seed?: number,
+    signals: ReelAffinitySignals = {},
+    cursorValue?: string | null
+  ) {
+    const buildEmptyPayload = () => ({
+      mode,
+      items: [],
+      page,
+      limit,
+      total: 0,
+      hasMore: false,
+      nextCursor: null
+    });
+
+    if (!mediaIndexAvailable()) {
+      return buildEmptyPayload();
     }
 
-    const candidates = imageRepository.listVisibleVideoCandidates();
-    const total = candidates.length;
-    if (total === 0) {
-      return {
-        mode,
-        items: [],
-        page,
-        limit,
-        total: 0,
-        hasMore: false
-      };
+    const normalizedSignals = normalizeReelAffinitySignals(signals);
+    const signalsHash = mode === 'recommended' ? getReelSignalsFingerprint(normalizedSignals) : '';
+    const cursor = cursorValue ? decodeReelCursor(cursorValue) : null;
+
+    if (cursorValue && !cursor) {
+      throw new Error('Invalid Reels cursor.');
     }
 
-    const orderedCandidates =
+    const usesImplicitSeed = seed === undefined || seed === null;
+    const sessionSeed =
       mode === 'recent'
-        ? candidates
-        : (() => {
-            const sessionSeed = Number.isFinite(seed)
-              ? Number(seed)
-              : Number(new Date().toISOString().slice(0, 10).replaceAll('-', ''));
+        ? null
+        : usesImplicitSeed && cursor?.seed !== null && cursor?.seed !== undefined
+          ? cursor.seed
+          : resolveReelsSessionSeed(seed);
 
-            return mode === 'random' ? shuffleReelCandidates(candidates, sessionSeed) : buildReelQueue(candidates, sessionSeed, signals);
-          })();
-    const offset = (page - 1) * limit;
+    if (
+      cursor &&
+      (cursor.mode !== mode || cursor.seed !== sessionSeed || cursor.signalsHash !== signalsHash)
+    ) {
+      throw new Error('Reels cursor does not match the current session.');
+    }
+
+    const requestedPage = cursor?.page ?? page;
+    const offset = cursor?.offset ?? (page - 1) * limit;
+
+    if (mode === 'recent') {
+      const total = measureOperation('reels.count', () => imageRepository.countVisibleVideos());
+      if (total === 0) {
+        return buildEmptyPayload();
+      }
+
+      const rows = measureOperation('reels.candidate_selection', () =>
+        cursor?.after
+          ? imageRepository.listRecentVideosAfter(cursor.after.sortTimestamp, cursor.after.id, limit + 1)
+          : imageRepository.listRecentVideos(offset, limit + 1)
+      );
+      const hasMore = rows.length > limit;
+      const pageItems = rows.slice(0, limit);
+      const lastItem = pageItems.at(-1);
+
+      return {
+        mode,
+        items: mapFeedItems(pageItems),
+        page: requestedPage,
+        limit,
+        total,
+        hasMore,
+        nextCursor:
+          hasMore && lastItem
+            ? encodeReelCursor({
+                mode,
+                seed: null,
+                signalsHash: '',
+                page: requestedPage + 1,
+                offset: requestedPage * limit,
+                after: {
+                  sortTimestamp: lastItem.sortTimestamp,
+                  id: lastItem.id
+                }
+              })
+            : null
+      };
+    }
+
+    if (mode === 'random') {
+      const total = measureOperation('reels.count', () => imageRepository.countVisibleVideos());
+      if (total === 0) {
+        return buildEmptyPayload();
+      }
+
+      const items = measureOperation('reels.candidate_selection', () =>
+        imageRepository.listRandomVideos(offset, limit, sessionSeed ?? 0)
+      );
+      const hasMore = offset + items.length < total;
+
+      return {
+        mode,
+        items: mapFeedItems(items),
+        page: requestedPage,
+        limit,
+        total,
+        hasMore,
+        nextCursor: hasMore
+          ? encodeReelCursor({
+              mode,
+              seed: sessionSeed,
+              signalsHash: '',
+              page: requestedPage + 1,
+              offset: offset + limit,
+              after: null
+            })
+          : null
+      };
+    }
+
+    const folderSlugs = [
+      normalizedSignals.lastOpenedFolderSlug ?? null,
+      ...(normalizedSignals.recentOpenedFolderSlugs ?? [])
+    ].filter((slug): slug is string => typeof slug === 'string' && slug.length > 0);
+    const candidates = measureOperation('reels.candidate_selection', () =>
+      imageRepository.listRecommendedVideoCandidates(sessionSeed ?? 0, folderSlugs)
+    );
+    const queue = measureOperation('reels.ranking', () =>
+      buildReelQueue(candidates, sessionSeed ?? 0, normalizedSignals)
+    );
+    const total = queue.length;
+
+    if (total === 0) {
+      return buildEmptyPayload();
+    }
+
+    const items = queue.slice(offset, offset + limit);
+    const hasMore = offset + items.length < total;
 
     return {
       mode,
-      ...buildPaginatedPayload(
-        mapFeedItems(orderedCandidates.slice(offset, offset + limit)),
-        page,
-        limit,
-        total
-      )
+      items: mapFeedItems(items),
+      page: requestedPage,
+      limit,
+      total,
+      hasMore,
+      nextCursor: hasMore
+        ? encodeReelCursor({
+            mode,
+            seed: sessionSeed,
+            signalsHash,
+            page: requestedPage + 1,
+            offset: offset + limit,
+            after: null
+          })
+        : null
     };
   },
 
   searchMedia(query: string, page: number, limit: number) {
-    if (!storageService.getState().libraryAvailable) {
+    if (!mediaIndexAvailable()) {
       return {
         items: [],
         page,
@@ -1422,7 +1679,7 @@ export const galleryService = {
   },
 
   listMoments() {
-    if (!storageService.getState().libraryAvailable) {
+    if (!mediaIndexAvailable()) {
       return {
         railKind: 'moments' as FeedRailKind,
         railTitle: 'Moments',
@@ -1443,7 +1700,7 @@ export const galleryService = {
   },
 
   getMomentFeed(id: string, page: number, limit: number) {
-    if (!storageService.getState().libraryAvailable) {
+    if (!mediaIndexAvailable()) {
       return null;
     }
 
@@ -1475,15 +1732,39 @@ export const galleryService = {
   },
 
   listFolders() {
-    if (!storageService.getState().libraryAvailable) {
+    if (!mediaIndexAvailable()) {
       return [];
     }
 
-    return folderRepository.getAllSummaries().map(buildFolderSummary);
+    return measureOperation('folders.summary_selection', () => buildFolderSummaries(folderRepository.getAllSummaries()));
+  },
+
+  listFolderDirectory(query: FolderDirectoryQuery) {
+    if (!mediaIndexAvailable()) {
+      return {
+        items: [],
+        page: query.page,
+        limit: query.limit,
+        total: 0,
+        hasMore: false
+      };
+    }
+
+    const { items, total } = measureOperation('folders.directory_selection', () =>
+      folderRepository.listSummariesPage(query)
+    );
+
+    return {
+      items: buildFolderSummaries(items),
+      page: query.page,
+      limit: query.limit,
+      total,
+      hasMore: query.page * query.limit < total
+    };
   },
 
   listPlaces() {
-    if (!storageService.getState().libraryAvailable) {
+    if (!mediaIndexAvailable()) {
       return [];
     }
 
@@ -1493,7 +1774,7 @@ export const galleryService = {
   },
 
   getPlaceBySlug(slug: string) {
-    if (!storageService.getState().libraryAvailable) {
+    if (!mediaIndexAvailable()) {
       return null;
     }
 
@@ -1506,7 +1787,7 @@ export const galleryService = {
   },
 
   getPlaceImages(slug: string, page: number, limit: number, mediaType?: MediaType) {
-    if (!storageService.getState().libraryAvailable) {
+    if (!mediaIndexAvailable()) {
       return null;
     }
 
@@ -1529,7 +1810,7 @@ export const galleryService = {
   },
 
   getFolderBySlug(slug: string) {
-    if (!storageService.getState().libraryAvailable) {
+    if (!mediaIndexAvailable()) {
       return null;
     }
 
@@ -1542,7 +1823,7 @@ export const galleryService = {
   },
 
   getSharedFolderBySlug(slug: string) {
-    if (!storageService.getState().libraryAvailable) {
+    if (!mediaIndexAvailable()) {
       return null;
     }
 
@@ -1555,10 +1836,11 @@ export const galleryService = {
   },
 
   updateFolderMetadata(slug: string, name: string, description: string | null) {
-    if (!storageService.getState().libraryAvailable) {
+    if (!mediaIndexAvailable()) {
       return null;
     }
 
+    if (!folderRepository.getNormalBySlug(slug)) return null;
     folderRepository.updateMetadata(slug, name, description);
     const folder = folderRepository.getSummaryBySlug(slug);
     if (!folder) {
@@ -1569,12 +1851,12 @@ export const galleryService = {
   },
 
   updateImageCaption(id: number, caption: string | null, options: { isLegacyImageAlias?: boolean } = {}) {
-    if (!storageService.getState().libraryAvailable) {
+    if (!mediaIndexAvailable()) {
       return null;
     }
 
     const post = resolvePostRecord(id, options.isLegacyImageAlias);
-    if (!post || post.is_deleted || post.is_trashed) {
+    if (!post || !isSourceVisible(post.source_id) || post.is_deleted || post.is_trashed) {
       return null;
     }
 
@@ -1591,7 +1873,7 @@ export const galleryService = {
   },
 
   setFolderAvatar(slug: string, imageId: number) {
-    if (!storageService.getState().libraryAvailable) {
+    if (!mediaIndexAvailable()) {
       return null;
     }
 
@@ -1602,7 +1884,7 @@ export const galleryService = {
 
     const image = imageRepository.getById(imageId);
     const imageFolder = image ? folderRepository.getById(image.folder_id) : undefined;
-    const belongsToFolder = image?.folder_id === folder.id || (
+    const belongsToFolder = Boolean(image && imageBelongsToFolder(image.id,folder.id)) || (
       imageFolder?.role === 'carousel_source' && imageFolder.carousel_owner_folder_id === folder.id
     );
     if (!image || !belongsToFolder || image.is_deleted !== 0 || image.is_trashed !== 0) {
@@ -1614,7 +1896,7 @@ export const galleryService = {
   },
 
   getFolderStories(slug: string) {
-    if (!storageService.getState().libraryAvailable) {
+    if (!mediaIndexAvailable()) {
       return null;
     }
 
@@ -1627,7 +1909,7 @@ export const galleryService = {
   },
 
   getFolderStoryFeed(slug: string, storyId: string, page: number, limit: number) {
-    if (!storageService.getState().libraryAvailable) {
+    if (!mediaIndexAvailable()) {
       return null;
     }
 
@@ -1678,7 +1960,7 @@ export const galleryService = {
   },
 
   getFolderImages(slug: string, page: number, limit: number, mediaType?: MediaType) {
-    if (!storageService.getState().libraryAvailable) {
+    if (!mediaIndexAvailable()) {
       return null;
     }
 
@@ -1695,7 +1977,7 @@ export const galleryService = {
       folder: buildFolderSummary(folder),
       items: imageRepository
         .listFolderImages(folder.id, page, limit, mediaType, defaultFolderImageOrder)
-        .map((image) => mapFeedImage(image, derivativeVersion)),
+        .map((image) => mapFeedImage(isImmichSource(folder.source_id) ? { ...image,folderId:folder.id,folderSlug:folder.slug,folderName:folder.name,folderPath:folder.folder_path } : image, derivativeVersion)),
       page,
       limit,
       total,
@@ -1704,7 +1986,7 @@ export const galleryService = {
   },
 
   getSharedFolderImages(slug: string, page: number, limit: number, mediaType?: MediaType) {
-    if (!storageService.getState().libraryAvailable) {
+    if (!mediaIndexAvailable()) {
       return null;
     }
 
@@ -1721,7 +2003,7 @@ export const galleryService = {
       folder: buildSharedFolderSummary(folder),
       items: imageRepository
         .listFolderImages(folder.id, page, limit, mediaType, defaultFolderImageOrder)
-        .map((image) => mapSharedFeedImage(image, derivativeVersion)),
+        .map((image) => ({ ...mapSharedFeedImage(image, derivativeVersion), folderId:folder.id,folderSlug:folder.slug,folderName:folder.name })),
       page,
       limit,
       total,
@@ -1729,18 +2011,23 @@ export const galleryService = {
     };
   },
 
-  getImageDetail(id: number, mediaType?: MediaType, options: { isLegacyImageAlias?: boolean } = {}) {
-    if (!storageService.getState().libraryAvailable) {
+  getImageDetail(id: number, mediaType?: MediaType, options: { isLegacyImageAlias?: boolean; folderSlug?: string } = {}) {
+    if (!mediaIndexAvailable()) {
       return null;
     }
 
     const post = resolvePostRecord(id, options.isLegacyImageAlias);
-    if (!post || post.is_deleted || post.is_trashed) {
+    if (!post || !isSourceVisible(post.source_id) || post.is_deleted || post.is_trashed) {
       return null;
     }
 
+    const browsingFolder = options.folderSlug && isImmichSource(post.source_id) ? folderRepository.getNormalBySlug(options.folderSlug) : undefined;
+    if (options.folderSlug && isImmichSource(post.source_id)) {
+      const media = postRepository.listImageRecords(post.id)[0];
+      if (!browsingFolder || browsingFolder.source_id !== post.source_id || !media || !imageBelongsToFolder(media.id,browsingFolder.id)) return null;
+    }
     const defaultFolderImageOrder = getDefaultFolderImageOrder();
-    let detail = imageRepository.getImageDetail(post.id, mediaType, false, defaultFolderImageOrder);
+    let detail = imageRepository.getImageDetail(post.id, mediaType, false, defaultFolderImageOrder, browsingFolder?.id);
     if (!detail) {
       const avatarDetail = imageRepository.getImageDetail(post.id, mediaType, true, defaultFolderImageOrder);
       if (avatarDetail && avatarDetail.folderAvatarImageId === avatarDetail.id) {
@@ -1752,16 +2039,17 @@ export const galleryService = {
       return null;
     }
 
+    if (browsingFolder) detail = {...detail,folderId:browsingFolder.id,folderSlug:browsingFolder.slug,folderName:browsingFolder.name,folderPath:browsingFolder.folder_path,folderAvatarImageId:browsingFolder.avatar_image_id};
     return mapImageDetail(detail, getDerivativeAssetVersion());
   },
 
   getSharedImageDetail(id: number, mediaType?: MediaType, options: { isLegacyImageAlias?: boolean } = {}) {
-    if (!storageService.getState().libraryAvailable) {
+    if (!mediaIndexAvailable()) {
       return null;
     }
 
     const post = resolvePostRecord(id, options.isLegacyImageAlias);
-    if (!post || post.is_deleted || post.is_trashed) {
+    if (!post || !isSourceVisible(post.source_id) || post.is_deleted || post.is_trashed) {
       return null;
     }
 
@@ -1775,7 +2063,7 @@ export const galleryService = {
   },
 
   getShareDerivativeImage(id: number): ImageRecord | null {
-    if (!storageService.getState().libraryAvailable) {
+    if (!mediaIndexAvailable()) {
       return null;
     }
 
@@ -1809,7 +2097,7 @@ export const galleryService = {
   },
 
   getTrashImages(page: number, limit: number) {
-    if (!storageService.getState().libraryAvailable) {
+    if (!mediaIndexAvailable()) {
       return {
         items: [],
         page,
@@ -1827,7 +2115,7 @@ export const galleryService = {
   },
 
   getCollections() {
-    if (!storageService.getState().libraryAvailable) {
+    if (!mediaIndexAvailable()) {
       return {
         items: []
       };
@@ -1840,7 +2128,7 @@ export const galleryService = {
   },
 
   getCollectionImages(slug: string, page: number, limit: number) {
-    if (!storageService.getState().libraryAvailable) {
+    if (!mediaIndexAvailable()) {
       return null;
     }
 
@@ -1873,12 +2161,12 @@ export const galleryService = {
   },
 
   getImageCollections(id: number, options: { isLegacyImageAlias?: boolean } = {}) {
-    if (!storageService.getState().libraryAvailable) {
+    if (!mediaIndexAvailable()) {
       return null;
     }
 
     const post = resolvePostRecord(id, options.isLegacyImageAlias);
-    if (!post || post.is_deleted || post.is_trashed) {
+    if (!post || !isSourceVisible(post.source_id) || post.is_deleted || post.is_trashed) {
       return null;
     }
 
@@ -1891,7 +2179,7 @@ export const galleryService = {
   },
 
   createCollection(name: string) {
-    if (!storageService.getState().libraryAvailable) {
+    if (!mediaIndexAvailable()) {
       return null;
     }
 
@@ -1901,7 +2189,7 @@ export const galleryService = {
   },
 
   updateCollection(slug: string, name: string) {
-    if (!storageService.getState().libraryAvailable) {
+    if (!mediaIndexAvailable()) {
       return null;
     }
 
@@ -1915,7 +2203,7 @@ export const galleryService = {
   },
 
   deleteCollection(slug: string) {
-    if (!storageService.getState().libraryAvailable) {
+    if (!mediaIndexAvailable()) {
       return null;
     }
 
@@ -1933,12 +2221,12 @@ export const galleryService = {
   },
 
   saveImage(id: number, options: { isLegacyImageAlias?: boolean } = {}) {
-    if (!storageService.getState().libraryAvailable) {
+    if (!mediaIndexAvailable()) {
       return null;
     }
 
     const post = resolvePostRecord(id, options.isLegacyImageAlias);
-    if (!post || post.is_deleted || post.is_trashed || isCoverPost(post.id)) {
+    if (!post || !isSourceVisible(post.source_id) || post.is_deleted || post.is_trashed || isCoverPost(post.id)) {
       return null;
     }
 
@@ -1954,12 +2242,12 @@ export const galleryService = {
   },
 
   unsaveImage(id: number, options: { isLegacyImageAlias?: boolean } = {}) {
-    if (!storageService.getState().libraryAvailable) {
+    if (!mediaIndexAvailable()) {
       return null;
     }
 
     const post = resolvePostRecord(id, options.isLegacyImageAlias);
-    if (!post || post.is_deleted || post.is_trashed || isCoverPost(post.id)) {
+    if (!post || !isSourceVisible(post.source_id) || post.is_deleted || post.is_trashed || isCoverPost(post.id)) {
       return null;
     }
 
@@ -1973,12 +2261,12 @@ export const galleryService = {
   },
 
   addImageToCollection(slug: string, id: number, options: { isLegacyImageAlias?: boolean } = {}) {
-    if (!storageService.getState().libraryAvailable) {
+    if (!mediaIndexAvailable()) {
       return null;
     }
 
     const post = resolvePostRecord(id, options.isLegacyImageAlias);
-    if (!post || post.is_deleted || post.is_trashed || isCoverPost(post.id)) {
+    if (!post || !isSourceVisible(post.source_id) || post.is_deleted || post.is_trashed || isCoverPost(post.id)) {
       return null;
     }
 
@@ -2000,12 +2288,12 @@ export const galleryService = {
   },
 
   removeImageFromCollection(slug: string, id: number, options: { isLegacyImageAlias?: boolean } = {}) {
-    if (!storageService.getState().libraryAvailable) {
+    if (!mediaIndexAvailable()) {
       return null;
     }
 
     const post = resolvePostRecord(id, options.isLegacyImageAlias);
-    if (!post || post.is_deleted || post.is_trashed || isCoverPost(post.id)) {
+    if (!post || !isSourceVisible(post.source_id) || post.is_deleted || post.is_trashed || isCoverPost(post.id)) {
       return null;
     }
 
@@ -2035,7 +2323,7 @@ export const galleryService = {
   },
 
   getLikes() {
-    if (!storageService.getState().libraryAvailable) {
+    if (!mediaIndexAvailable()) {
       return {
         items: []
       };
@@ -2047,12 +2335,12 @@ export const galleryService = {
   },
 
   likeImage(id: number, options: { isLegacyImageAlias?: boolean } = {}) {
-    if (!storageService.getState().libraryAvailable) {
+    if (!mediaIndexAvailable()) {
       return null;
     }
 
     const post = resolvePostRecord(id, options.isLegacyImageAlias);
-    if (!post || post.is_deleted || post.is_trashed || isCoverPost(post.id)) {
+    if (!post || !isSourceVisible(post.source_id) || post.is_deleted || post.is_trashed || isCoverPost(post.id)) {
       return null;
     }
 
@@ -2065,12 +2353,12 @@ export const galleryService = {
   },
 
   unlikeImage(id: number, options: { isLegacyImageAlias?: boolean } = {}) {
-    if (!storageService.getState().libraryAvailable) {
+    if (!mediaIndexAvailable()) {
       return null;
     }
 
     const post = resolvePostRecord(id, options.isLegacyImageAlias);
-    if (!post || post.is_deleted || post.is_trashed || isCoverPost(post.id)) {
+    if (!post || !isSourceVisible(post.source_id) || post.is_deleted || post.is_trashed || isCoverPost(post.id)) {
       return null;
     }
 
@@ -2088,7 +2376,7 @@ export const galleryService = {
     }
 
     const post = resolvePostRecord(id, options.isLegacyImageAlias);
-    if (!post || post.is_deleted) {
+    if (!post || !isSourceVisible(post.source_id) || post.is_deleted) {
       return null;
     }
 
@@ -2114,7 +2402,7 @@ export const galleryService = {
     }
 
     const post = resolvePostRecord(id, options.isLegacyImageAlias);
-    if (!post || post.is_deleted || post.is_trashed === 0) {
+    if (!post || !isSourceVisible(post.source_id) || post.is_deleted || post.is_trashed === 0) {
       return null;
     }
 
@@ -2145,24 +2433,33 @@ export const galleryService = {
     const treatCarouselsAsFolders = getTreatCarouselsAsFolders();
     const carouselsMigration = getCarouselsMigrationStatus();
     const allowDownloads = getAllowDownloads();
-    const indexedPosts = storageState.libraryAvailable ? imageRepository.countFeed() : 0;
+    const indexedPosts = measureOperation('status.feed_count', () => (mediaIndexAvailable() ? imageRepository.countFeed() : 0));
+    const indexedMediaAssets = measureOperation('status.media_assets_count', () =>
+      mediaIndexAvailable() ? imageRepository.countVisibleMediaAssets() : 0
+    );
+    const indexedCarousels = measureOperation('status.carousel_count', () =>
+      mediaIndexAvailable() ? imageRepository.countVisibleCarousels() : 0
+    );
+    const indexedVideos = measureOperation('status.video_count', () =>
+      mediaIndexAvailable() ? imageRepository.countVisibleSingleVideos() : 0
+    );
 
     return {
-      folders: storageState.libraryAvailable ? folderRepository.count() : 0,
+      folders: measureOperation('status.folder_count', () => (mediaIndexAvailable() ? folderRepository.count() : 0)),
       indexedImages: indexedPosts,
       indexedPosts,
-      indexedMediaAssets: storageState.libraryAvailable ? imageRepository.countVisibleMediaAssets() : 0,
-      indexedCarousels: storageState.libraryAvailable ? imageRepository.countVisibleCarousels() : 0,
-      indexedVideos: storageState.libraryAvailable ? imageRepository.countVisibleSingleVideos() : 0,
+      indexedMediaAssets,
+      indexedCarousels,
+      indexedVideos,
       scan: this.getScanProgress(),
       storage: {
-        available: storageState.libraryAvailable,
-        reason: buildViewerSafeStorageReason(storageState.libraryAvailable)
+        available: mediaIndexAvailable(),
+        reason: buildViewerSafeStorageReason(mediaIndexAvailable())
       },
       libraryIndex: {
         rebuildRequired,
         reason: rebuildRequired ? 'gallery_root_changed' : null,
-        ignoredRootMediaCount: storageState.libraryAvailable ? countSupportedRootMediaFiles(appConfig.galleryRoot) : 0
+        ignoredRootMediaCount: mediaIndexAvailable() ? countSupportedRootMediaFiles(appConfig.galleryRoot, getHeicImportSetting().enabled) : 0
       },
       preferences: {
         defaultLocale,
@@ -2187,6 +2484,7 @@ export const galleryService = {
       ...scanProgress,
       currentFolder: null,
       currentFile: null,
+      ...(scanProgress.operation ? { operation: { state: scanProgress.operation.state, controls: [] } } : {}),
       lastCompletedScan: toViewerSafeScanSummary(lastCompletedScan)
     };
   },
@@ -2197,6 +2495,7 @@ export const galleryService = {
 
     return {
       ...scanProgress,
+      recentIssues: scanRunRepository.recentIssues(),
       lastCompletedScan
     };
   },
@@ -2208,7 +2507,6 @@ export const galleryService = {
     const previousGalleryRoot = appSettingsRepository.get(PREVIOUS_GALLERY_ROOT_SETTING_KEY);
     const rebuildRequired = appSettingsRepository.get(LIBRARY_REBUILD_REQUIRED_SETTING_KEY) === '1';
     const lastSuccessfulGalleryRoot = appSettingsRepository.get(LAST_SUCCESSFUL_GALLERY_ROOT_SETTING_KEY);
-    const pendingDerivativeMigrationRows = storageState.libraryAvailable ? imageRepository.countPendingDerivativeMigrationRows() : 0;
     const defaultHomeFeedMode = getDefaultHomeFeedMode();
     const defaultLocale = getDefaultLocale();
     const defaultReelsFeedMode = getDefaultReelsFeedMode();
@@ -2221,47 +2519,54 @@ export const galleryService = {
     const allowDownloads = getAllowDownloads();
     const excludedFolders = getExcludedFolderSettings();
 
-    return {
-      folders: storageState.libraryAvailable ? folderRepository.count() : 0,
-      indexedImages: storageState.libraryAvailable ? imageRepository.countFeed() : 0,
-      indexedPosts: storageState.libraryAvailable ? imageRepository.countFeed() : 0,
-      indexedMediaAssets: storageState.libraryAvailable ? imageRepository.countVisibleMediaAssets() : 0,
-      indexedCarousels: storageState.libraryAvailable ? imageRepository.countVisibleCarousels() : 0,
-      indexedVideos: storageState.libraryAvailable ? imageRepository.countVisibleSingleVideos() : 0,
-      deletedImages: storageState.libraryAvailable ? imageRepository.countDeleted() : 0,
-      thumbnailCount: storageState.libraryAvailable ? countDerivativeFilesOnDisk(appConfig.thumbnailsDir) : 0,
-      previewCount: storageState.libraryAvailable ? countDerivativeFilesOnDisk(appConfig.previewsDir) : 0,
-      lastScan: lastCompletedScan,
-      scan: this.getAdminScanProgress(),
-      storage: {
-        available: storageState.libraryAvailable,
-        reason: storageState.reason,
-        usingInMemoryDatabase: storageState.usingInMemoryDatabase
-      },
-      libraryIndex: {
-        rebuildRequired,
-        reason: rebuildRequired ? 'gallery_root_changed' : null,
-        currentGalleryRoot,
-        previousGalleryRoot,
-        lastSuccessfulGalleryRoot,
-        legacyDerivativeMigrationPending: pendingDerivativeMigrationRows > 0,
-        pendingDerivativeMigrationRows,
-        ignoredRootMediaCount: storageState.libraryAvailable ? countSupportedRootMediaFiles(currentGalleryRoot) : 0
-      },
-      preferences: {
-        defaultLocale,
-        defaultHomeFeedMode,
-        defaultReelsFeedMode,
-        defaultFolderImageOrder,
-        nestedFolderTitleFormat,
-        treatStoriesAsFolders,
-        treatCarouselsAsFolders,
-        allowDownloads
-      },
-      storiesMigration,
-      carouselsMigration,
-      excludedFolders
-    };
+    return measureOperation('admin_stats.construction', () => {
+      const indexedPosts = mediaIndexAvailable() ? imageRepository.countFeed() : 0;
+      const pendingDerivativeMigrationRows = mediaIndexAvailable() ? imageRepository.countPendingDerivativeMigrationRows() : 0;
+
+      return {
+        folders: mediaIndexAvailable() ? folderRepository.count() : 0,
+        indexedImages: indexedPosts,
+        indexedPosts,
+        indexedMediaAssets: mediaIndexAvailable() ? imageRepository.countVisibleMediaAssets() : 0,
+        indexedCarousels: mediaIndexAvailable() ? imageRepository.countVisibleCarousels() : 0,
+        indexedVideos: mediaIndexAvailable() ? imageRepository.countVisibleSingleVideos() : 0,
+        deletedImages: mediaIndexAvailable() ? imageRepository.countDeleted() : 0,
+        thumbnailCount: mediaIndexAvailable() ? imageRepository.countWithThumbnail() : 0,
+        previewCount: mediaIndexAvailable() ? imageRepository.countWithPreview() : 0,
+        videoDeliveryMode: appConfig.videoDeliveryMode,
+        lastScan: lastCompletedScan,
+        scan: this.getAdminScanProgress(),
+        storage: {
+          available: mediaIndexAvailable(),
+          reason: storageState.reason,
+          usingInMemoryDatabase: storageState.usingInMemoryDatabase
+        },
+        libraryIndex: {
+          rebuildRequired,
+          reason: rebuildRequired ? 'gallery_root_changed' : null,
+          currentGalleryRoot,
+          previousGalleryRoot,
+          lastSuccessfulGalleryRoot,
+          legacyDerivativeMigrationPending: pendingDerivativeMigrationRows > 0,
+          pendingDerivativeMigrationRows,
+          ignoredRootMediaCount: mediaIndexAvailable() ? countSupportedRootMediaFiles(currentGalleryRoot, getHeicImportSetting().enabled) : 0
+        },
+        preferences: {
+          defaultLocale,
+          defaultHomeFeedMode,
+          defaultReelsFeedMode,
+          defaultFolderImageOrder,
+          nestedFolderTitleFormat,
+          treatStoriesAsFolders,
+          treatCarouselsAsFolders,
+          allowDownloads
+        },
+        storiesMigration,
+        carouselsMigration,
+        excludedFolders,
+        deletionRecovery: permanentDeletionService.getRecoveryStatus()
+      };
+    });
   },
 
   setDefaultHomeFeedMode(mode: FeedMode) {
@@ -2332,20 +2637,22 @@ export const galleryService = {
   },
 
   getOriginalMediaFile(id: number): { path: string; filename: string } | null {
+    if (isImmichSource(imageRepository.getById(id)?.source_id)) return null;
     return resolveOriginalMediaFile(id);
   },
 
   getOriginalImagePath(id: number): string | null {
+    if (isImmichSource(imageRepository.getById(id)?.source_id)) return null;
     return resolveOriginalMediaFile(id)?.path ?? null;
   },
 
   async deleteImage(id: number, options: { isLegacyImageAlias?: boolean } = {}) {
-    if (!storageService.getState().libraryAvailable || scannerService.isLibraryRebuildRequired()) {
+    if (!storageService.getState().libraryAvailable) {
       return null;
     }
 
     const post = resolvePostRecord(id, options.isLegacyImageAlias);
-    if (!post) {
+    if (!post || !isSourceVisible(post.source_id) || scannerService.isLibraryRebuildRequired(post.source_id)) {
       return null;
     }
 
@@ -2353,111 +2660,124 @@ export const galleryService = {
   },
 
   async deleteFolder(slug: string, options: DeleteFolderOptions = {}) {
-    if (!storageService.getState().libraryAvailable || scannerService.isLibraryRebuildRequired()) {
-      return null;
-    }
+    return maintenanceOperationLock.runExclusive(async () => {
+      if (!storageService.getState().libraryAvailable) {
+        return null;
+      }
 
-    const folder = folderRepository.getSummaryBySlug(slug);
-    if (!folder) {
-      return null;
-    }
+      const folder = folderRepository.getSummaryBySlug(slug);
+      if (!folder) {
+        return null;
+      }
 
-    const deleteSourceFolder = options.deleteSourceFolder === true;
-    const normalizedFolderPath = folder.folder_path;
-    const ownedFolders = folderRepository
-      .getAll()
-      .filter((entry) => entry.carousel_owner_folder_id === folder.id || entry.story_owner_folder_id === folder.id);
-    const affectedFolderIds = [folder.id, ...ownedFolders.map((entry) => entry.id)];
-    const images = affectedFolderIds.flatMap((id) => imageRepository.listForFolderDeletion(id));
+      if (isImmichSource(folder.source_id)) throw new Error('Immich folders are read-only. Disable or remove the source in Settings.');
+      const source = getLocalSource(folder.source_id);
+      if (!source?.enabled || source.config.readOnlyOriginals) throw new Error('This source does not permit original-file deletion.');
+      if (scannerService.isLibraryRebuildRequired(source.id)) return null;
+      await permanentDeletionService.recoverPendingDeletionsWhileLocked();
+      if (permanentDeletionService.hasPendingSourceRecovery(source.id)) throw new Error('Resolve pending deletion recovery for this source first.');
+      const rootPath = checkLocalSourceDirectory(source);
+      const deleteSourceFolder = options.deleteSourceFolder === true;
+      const normalizedFolderPath = folder.folder_path;
+      const ownedFolders = folderRepository
+        .getAll(source.id)
+        .filter((entry) => entry.carousel_owner_folder_id === folder.id || entry.story_owner_folder_id === folder.id);
+      const affectedFolderIds = [folder.id, ...ownedFolders.map((entry) => entry.id)];
+      const images = affectedFolderIds.flatMap((id) => imageRepository.listForFolderDeletion(id));
 
-    if (deleteSourceFolder) {
-      const affectedFolders = folderRepository
-        .getAll()
-        .filter((entry) => isSameOrDescendantFolderPath(normalizedFolderPath, entry.folder_path));
-      const affectedImages = affectedFolders.flatMap((entry) => imageRepository.listForFolderDeletion(entry.id));
-      const deletedImageCount = affectedImages.length;
+      if (deleteSourceFolder) {
+        if (source.managed_by !== 'environment') throw new Error('This location supports deleting indexed files individually.');
+        if (appConfig.managedGalleryRelativeIgnores.some(directory => isSameOrDescendantFolderPath(normalizedFolderPath, directory))) {
+          throw new Error('This directory contains Foldergram application storage.');
+        }
+        const affectedFolders = folderRepository
+          .getAll(source.id)
+          .filter((entry) => isSameOrDescendantFolderPath(normalizedFolderPath, entry.folder_path));
+        const affectedImages = affectedFolders.flatMap((entry) => imageRepository.listForFolderDeletion(entry.id));
+        const deletedImageCount = affectedImages.length;
 
-      await removeDirectoryTree(resolveWithinRoot(appConfig.galleryRoot, path.join(appConfig.galleryRoot, normalizedFolderPath)));
+        await removeDirectoryTree(resolveLocalPath(source, normalizedFolderPath, { allowMissing: true }));
+        await Promise.all(
+          affectedImages.flatMap((imageRecord) => {
+            const thumbnailPath = resolveStoredPathWithinRoot(appConfig.thumbnailsDir, imageRecord.thumbnail_path, 'thumbnail');
+            const previewPath = resolveStoredPathWithinRoot(appConfig.previewsDir, imageRecord.preview_path, 'preview');
+
+            return [
+              removeFileAndPruneAncestors(appConfig.thumbnailsDir, thumbnailPath),
+              removeFileAndPruneAncestors(appConfig.previewsDir, previewPath)
+            ];
+          })
+        );
+
+        folderScanStateRepository.deleteTree(normalizedFolderPath, source.id);
+
+        for (const affectedFolder of affectedFolders) {
+          folderRepository.setAvatar(affectedFolder.id, null, 'auto');
+          folderRepository.delete(affectedFolder.id);
+        }
+
+        return {
+          slug: folder.slug,
+          deletedImageCount,
+          deletedFolderCount: affectedFolders.length,
+          deletedSourceFolder: true
+        };
+      }
+
       await Promise.all(
-        affectedImages.flatMap((imageRecord) => {
+        images.map(async (imageRecord) => {
+          const originalPath = resolveLocalPath(source, imageRecord.relative_path, { allowMissing: true });
           const thumbnailPath = resolveStoredPathWithinRoot(appConfig.thumbnailsDir, imageRecord.thumbnail_path, 'thumbnail');
           const previewPath = resolveStoredPathWithinRoot(appConfig.previewsDir, imageRecord.preview_path, 'preview');
 
-          return [
+          if (!originalPath) {
+            throw new Error('Stored image path is outside the gallery root');
+          }
+
+          await Promise.all([
+            removeFileAndPruneAncestors(rootPath, originalPath),
             removeFileAndPruneAncestors(appConfig.thumbnailsDir, thumbnailPath),
             removeFileAndPruneAncestors(appConfig.previewsDir, previewPath)
-          ];
+          ]);
         })
       );
 
-      folderScanStateRepository.deleteTree(normalizedFolderPath);
-
-      for (const affectedFolder of affectedFolders) {
+      for (const affectedFolder of [...ownedFolders, folder]) {
+        folderScanStateRepository.delete(affectedFolder.folder_path, source.id);
         folderRepository.setAvatar(affectedFolder.id, null, 'auto');
         folderRepository.delete(affectedFolder.id);
       }
 
+      const cleanupRelativePaths = new Set<string>([normalizedFolderPath]);
+      for (const ownedFolder of ownedFolders) {
+        let candidatePath = ownedFolder.folder_path;
+        while (isSameOrDescendantFolderPath(normalizedFolderPath, candidatePath)) {
+          cleanupRelativePaths.add(candidatePath);
+          if (candidatePath === normalizedFolderPath) break;
+          const parentPath = path.posix.dirname(candidatePath);
+          if (parentPath === candidatePath || parentPath === '.') break;
+          candidatePath = parentPath;
+        }
+      }
+
+      const orderedCleanupPaths = [...cleanupRelativePaths].sort(
+        (left, right) => right.split('/').length - left.split('/').length
+      );
+      for (const relativePath of orderedCleanupPaths) {
+        await Promise.all([
+          removeDirectoryIfEmpty(resolveLocalPath(source, relativePath, { allowMissing: true })),
+          removeDirectoryIfEmpty(resolveWithinRoot(appConfig.thumbnailsDir, path.join(appConfig.thumbnailsDir, relativePath))),
+          removeDirectoryIfEmpty(resolveWithinRoot(appConfig.previewsDir, path.join(appConfig.previewsDir, relativePath)))
+        ]);
+      }
+
       return {
         slug: folder.slug,
-        deletedImageCount,
-        deletedFolderCount: affectedFolders.length,
-        deletedSourceFolder: true
+        deletedImageCount: images.length,
+        deletedFolderCount: 1,
+        deletedSourceFolder: false
       };
-    }
-
-    await Promise.all(
-      images.map(async (imageRecord) => {
-        const originalPath = resolveIndexedOriginalPath(imageRecord.relative_path);
-        const thumbnailPath = resolveStoredPathWithinRoot(appConfig.thumbnailsDir, imageRecord.thumbnail_path, 'thumbnail');
-        const previewPath = resolveStoredPathWithinRoot(appConfig.previewsDir, imageRecord.preview_path, 'preview');
-
-        if (!originalPath) {
-          throw new Error('Stored image path is outside the gallery root');
-        }
-
-        await Promise.all([
-          removeFileAndPruneAncestors(appConfig.galleryRoot, originalPath),
-          removeFileAndPruneAncestors(appConfig.thumbnailsDir, thumbnailPath),
-          removeFileAndPruneAncestors(appConfig.previewsDir, previewPath)
-        ]);
-      })
-    );
-
-    for (const affectedFolder of [...ownedFolders, folder]) {
-      folderScanStateRepository.delete(affectedFolder.folder_path);
-      folderRepository.setAvatar(affectedFolder.id, null, 'auto');
-      folderRepository.delete(affectedFolder.id);
-    }
-
-    const cleanupRelativePaths = new Set<string>([normalizedFolderPath]);
-    for (const ownedFolder of ownedFolders) {
-      let candidatePath = ownedFolder.folder_path;
-      while (isSameOrDescendantFolderPath(normalizedFolderPath, candidatePath)) {
-        cleanupRelativePaths.add(candidatePath);
-        if (candidatePath === normalizedFolderPath) break;
-        const parentPath = path.posix.dirname(candidatePath);
-        if (parentPath === candidatePath || parentPath === '.') break;
-        candidatePath = parentPath;
-      }
-    }
-
-    const orderedCleanupPaths = [...cleanupRelativePaths].sort(
-      (left, right) => right.split('/').length - left.split('/').length
-    );
-    for (const relativePath of orderedCleanupPaths) {
-      await Promise.all([
-        removeDirectoryIfEmpty(resolveWithinRoot(appConfig.galleryRoot, path.join(appConfig.galleryRoot, relativePath))),
-        removeDirectoryIfEmpty(resolveWithinRoot(appConfig.thumbnailsDir, path.join(appConfig.thumbnailsDir, relativePath))),
-        removeDirectoryIfEmpty(resolveWithinRoot(appConfig.previewsDir, path.join(appConfig.previewsDir, relativePath)))
-      ]);
-    }
-
-    return {
-      slug: folder.slug,
-      deletedImageCount: images.length,
-      deletedFolderCount: 1,
-      deletedSourceFolder: false
-    };
+    });
   },
 
   setTreatCarouselsAsFolders(treatCarouselsAsFolders: boolean) {

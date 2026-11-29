@@ -1,10 +1,41 @@
 export type MediaType = 'image' | 'video';
 export type FolderImageOrder = 'newest' | 'oldest';
 export type NestedFolderTitleFormat = 'folder' | 'parent-plus-folder';
-export type TakenAtSource = 'exif' | 'mtime' | 'first_seen' | 'sort_timestamp';
+export type TakenAtSource = 'exif' | 'mtime' | 'first_seen' | 'sort_timestamp' | 'metadata';
 export type PlaybackStrategy = 'preview' | 'original';
+export type LocalVideoDeliveryPolicy = 'legacy' | 'streaming' | 'previews';
+
+export interface LocalVideoMetadata {
+  version: 1 | 2;
+  container: string | null;
+  majorBrand: string | null;
+  durationMs: number | null;
+  fileSize: number | null;
+  bitrate: number | null;
+  displayWidth: number;
+  displayHeight: number;
+  rotation: number | null;
+  video: {
+    index: number | null;
+    codec: string | null;
+    profile: string | null;
+    level: number | null;
+    pixelFormat: string | null;
+    bitDepth: number | null;
+    sampleAspectRatio: string | null;
+    colorSpace: string | null;
+    colorTransfer: string | null;
+    colorPrimaries: string | null;
+  } | null;
+  audio: Array<{
+    index: number | null;
+    codec: string | null;
+    channels: number | null;
+  }>;
+}
 export type FolderAvatarSource = 'auto' | 'manual' | 'cover';
 export type FolderRole = 'normal' | 'story_root' | 'story_capsule' | 'carousel_source';
+export type FolderDirectorySort = 'recent-desc' | 'images-desc' | 'name-asc' | 'name-desc' | 'path-asc';
 export type PlaceKind = 'city' | 'approximate_spot' | 'manual';
 export type PostType = 'single' | 'carousel';
 
@@ -23,6 +54,8 @@ export interface ImageExifData {
 }
 
 export interface FolderRecord {
+  source_id: number;
+  remote_visible?: number;
   id: number;
   slug: string;
   name: string;
@@ -61,6 +94,10 @@ export interface PlaceRecord {
 }
 
 export interface FolderSummaryRecord extends FolderRecord {
+  source_kind?: 'local' | 'immich';
+  source_name?: string;
+  source_managed_by?: 'environment' | 'settings';
+  can_write_originals?: number;
   image_count: number;
   post_count: number;
   carousel_count: number;
@@ -71,7 +108,23 @@ export interface FolderSummaryRecord extends FolderRecord {
   summary_avatar_thumbnail_path?: string | null;
 }
 
+export interface FolderDirectoryQuery {
+  page: number;
+  limit: number;
+  search?: string;
+  pathPrefix?: string;
+  sort: FolderDirectorySort;
+}
+
+export interface FolderDirectoryPage {
+  items: FolderSummaryRecord[];
+  total: number;
+}
+
 export interface ImageRecord {
+  external_asset_id?: string | null;
+  remote_version?: string | null;
+  source_id: number;
   id: number;
   folder_id: number;
   place_id: number | null;
@@ -95,10 +148,13 @@ export interface ImageRecord {
   taken_at: number | null;
   taken_at_source: TakenAtSource | null;
   caption: string | null;
+  companion_caption: string | null;
   exif_json: string | null;
   thumbnail_path: string;
   preview_path: string;
   playback_strategy: PlaybackStrategy | null;
+  video_delivery_policy: LocalVideoDeliveryPolicy | null;
+  video_metadata_json: string | null;
   is_deleted: number;
   deleted_at: string | null;
   is_trashed: number;
@@ -108,12 +164,15 @@ export interface ImageRecord {
 }
 
 export interface PostRecord {
+  source_id: number;
   id: number;
   folder_id: number;
   place_id: number | null;
   source_path: string;
   post_type: PostType;
   caption: string | null;
+  companion_caption: string | null;
+  caption_edited_at: string | null;
   sort_timestamp: number;
   taken_at: number | null;
   taken_at_source: TakenAtSource | null;
@@ -228,6 +287,9 @@ export interface PostMediaItem {
   previewUrl: string;
   originalUrl?: string;
   playbackStrategy?: PlaybackStrategy | null;
+  videoPlaybackSource?: 'original' | 'preview';
+  videoPlaybackUrl?: string;
+  videoDeliveryPolicy?: LocalVideoDeliveryPolicy | null;
   exif?: ImageExifData | null;
   mimeType?: string;
   fileSize?: number;
@@ -235,10 +297,18 @@ export interface PostMediaItem {
 }
 
 export interface FeedImage {
+  sourceId?: number | null;
+  sourceKind?: 'local' | 'immich';
+  sourceName?: string;
+  canWriteOriginals?: boolean;
+  originalDownloadsAllowed?: boolean;
+  homeFeedImageQuality?: 'standard' | 'high';
   id: number;
   folderId: number;
   folderSlug: string;
   folderName: string;
+  folderAvatarUrl?: string | null;
+  folderHasAvatarStory?: boolean;
   folderParentName?: string | null;
   folderPath: string;
   folderBreadcrumb?: string | null;
@@ -253,6 +323,10 @@ export interface FeedImage {
   isAnimated?: boolean | null;
   thumbnailUrl: string;
   previewUrl: string;
+  fileSize?: number | null;
+  videoPlaybackSource?: 'original' | 'preview';
+  videoPlaybackUrl?: string;
+  videoDeliveryPolicy?: LocalVideoDeliveryPolicy | null;
   sortTimestamp: number;
   takenAt: number | null;
   isSaved: boolean;
@@ -269,6 +343,8 @@ export interface FeedPost extends FeedImage {
   itemCount: number;
   mediaItems: PostMediaItem[];
 }
+
+export type ReelsFeedMode = 'recommended' | 'recent' | 'random';
 
 export interface ReelCandidate extends FeedPost {
   likedAt: string | null;
@@ -342,6 +418,8 @@ export interface SharedFeedItem {
   isAnimated?: boolean | null;
   thumbnailUrl: string;
   previewUrl: string;
+  videoPlaybackSource?: 'original' | 'preview';
+  videoPlaybackUrl?: string;
   sortTimestamp: number;
 
   postType?: PostType;
@@ -365,6 +443,8 @@ export interface SharedImageDetail {
   isAnimated?: boolean | null;
   thumbnailUrl: string;
   previewUrl: string;
+  videoPlaybackSource?: 'original' | 'preview';
+  videoPlaybackUrl?: string;
   sortTimestamp: number;
   nextImageId: number | null;
   previousImageId: number | null;

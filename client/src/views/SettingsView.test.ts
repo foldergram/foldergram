@@ -1,17 +1,16 @@
 import { createPinia, setActivePinia } from 'pinia';
 import { flushPromises, mount } from '@vue/test-utils';
+import { createMemoryHistory, createRouter, type Router } from 'vue-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import * as galleryApi from '../api/gallery';
 import type { AppStats, AppStatus, PlacesStatus } from '../types/api';
 import { useAppStore } from '../stores/app';
+import { useFeedStore } from '../stores/feed';
+import { useFoldersStore } from '../stores/folders';
 import SettingsView from './SettingsView.vue';
 
-vi.mock('vue-router', () => ({
-  useRoute: () => ({
-    query: {}
-  })
-}));
+let router: Router;
 
 const scrollIntoViewSpy = vi.fn();
 
@@ -86,6 +85,7 @@ function createAppStats(): AppStats {
     deletedImages: 0,
     thumbnailCount: 18,
     previewCount: 6,
+    videoDeliveryMode: 'streaming',
     excludedFolders: {
       envExcludedFolders: [],
       customExcludedFolders: [],
@@ -105,6 +105,10 @@ function createAppStats(): AppStats {
       legacyDerivativeMigrationPending: false,
       pendingDerivativeMigrationRows: 0,
       ignoredRootMediaCount: 0
+    },
+    deletionRecovery: {
+      failedCount: 0,
+      failures: []
     },
     lastScan: null
   };
@@ -128,6 +132,7 @@ function createPlacesStatus(prepared = false): PlacesStatus {
 function mountSettingsView() {
   return mount(SettingsView, {
     global: {
+      plugins: [router],
       stubs: {
         ConfirmDialog: true
       }
@@ -136,21 +141,18 @@ function mountSettingsView() {
 }
 
 async function openGeneralSettingsSidebarTab(wrapper: ReturnType<typeof mountSettingsView>) {
-  const generalSettingsButton = wrapper
-    .findAll('button')
-    .find((button) =>
-      ['General Settings', 'Ajustes generales', '通用设置'].some((label) => button.text().includes(label))
-    );
-
-  expect(generalSettingsButton).toBeDefined();
-
-  await generalSettingsButton!.trigger('click');
+  await wrapper.get('a[href="/settings#general"]').trigger('click');
   await flushPromises();
 }
 
 describe('SettingsView', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     setActivePinia(createPinia());
+    router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/settings', name: 'settings', component: SettingsView }]
+    });
+    await router.push('/settings');
     vi.restoreAllMocks();
     window.localStorage.clear();
     scrollIntoViewSpy.mockReset();
@@ -159,6 +161,199 @@ describe('SettingsView', () => {
       value: scrollIntoViewSpy
     });
     vi.spyOn(galleryApi, 'fetchAdminStats').mockResolvedValue(createAppStats());
+    vi.spyOn(galleryApi, 'fetchHeicImportSetting').mockResolvedValue({
+      enabled: false, managedByEnvironment: false, libraryWorkPending: false
+    });
+  });
+
+  it('selects settings sections from their URLs and keeps old Sources links working', async () => {
+    await router.push('/settings?section=sources');
+    const wrapper = mountSettingsView();
+    await flushPromises();
+    expect(wrapper.findAll('a[aria-current="location"]').map(link => link.attributes('href'))).toEqual([
+      '/settings#sources', '/settings#sources'
+    ]);
+    expect(wrapper.text()).toContain('Set up and manage local folders & Immich Integration.');
+
+    for (const section of ['library', 'general', 'places', 'access', 'status', 'sources']) {
+      await wrapper.get(`a[href="/settings#${section}"]`).trigger('click');
+      await flushPromises();
+      expect(router.currentRoute.value.fullPath).toBe(`/settings#${section}`);
+      expect(wrapper.findAll('a[aria-current="location"]').map(link => link.attributes('href'))).toEqual([
+        `/settings#${section}`, `/settings#${section}`
+      ]);
+    }
+    wrapper.unmount();
+  });
+
+  it('opens and focuses the local folder exclusions from Sources', async () => {
+    useAppStore().$patch({ stats: createAppStatus() });
+    vi.spyOn(galleryApi, 'fetchPlacesStatus').mockResolvedValue(createPlacesStatus(true));
+    const wrapper = mount(SettingsView, {
+      attachTo: document.body,
+      global: {
+        plugins: [router],
+        stubs: {
+          ConfirmDialog: true,
+          SourceSettings: { template: '<button data-test="open-exclusions" @click="$emit(\'manage-local-exclusions\')">Open folder exclusions</button>' }
+        }
+      }
+    });
+    await flushPromises();
+    await wrapper.get('a[href="/settings#sources"]').trigger('click');
+    await flushPromises();
+    await wrapper.find('[data-test="open-exclusions"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.text()).toContain('Excluded source folders');
+    expect(router.currentRoute.value.hash).toBe('#general');
+    const input = wrapper.find('textarea[placeholder*="@eaDir"]');
+    expect(document.activeElement).toBe(input.element);
+    expect(scrollIntoViewSpy).toHaveBeenCalledWith({ behavior: 'smooth', block: 'start' });
+    wrapper.unmount();
+  });
+
+  it('shows a persistent warning when permanent deletion recovery needs attention', async () => {
+    const appStore = useAppStore();
+    appStore.$patch({ stats: createAppStatus() });
+    const stats = createAppStats();
+    stats.deletionRecovery = {
+      failedCount: 1,
+      failures: [{
+        journalName: 'operation.json',
+        operationId: 'operation',
+        postId: 6070,
+        folderSlug: 'photos',
+        createdAt: '2026-08-29T15:14:55.472Z',
+        message: 'Unable to restore 1 quarantined deletion target(s)'
+      }]
+    };
+    vi.spyOn(galleryApi, 'fetchAdminStats').mockResolvedValue(stats);
+
+    const wrapper = mountSettingsView();
+    await flushPromises();
+
+    const warning = wrapper.get('[data-test="deletion-recovery-warning"]');
+    expect(warning.text()).toContain('1 permanent deletion needs attention');
+    expect(warning.text()).toContain('Post 6070');
+    expect(warning.text()).toContain('The server and library remain available.');
+  });
+
+  it('fetches the full admin stats payload exactly once when settings opens', async () => {
+    const appStore = useAppStore();
+    appStore.$patch({ stats: createAppStatus() });
+
+    const wrapper = mountSettingsView();
+    await flushPromises();
+    await flushPromises();
+
+    expect(vi.mocked(galleryApi.fetchAdminStats)).toHaveBeenCalledTimes(1);
+
+    await openGeneralSettingsSidebarTab(wrapper);
+    await flushPromises();
+
+    expect(vi.mocked(galleryApi.fetchAdminStats)).toHaveBeenCalledTimes(1);
+  });
+
+  it('places the experimental HEIC import switch above the scan actions and saves without scanning', async () => {
+    const appStore = useAppStore();
+    appStore.$patch({ stats: createAppStatus() });
+    vi.spyOn(appStore, 'fetchStats').mockResolvedValue();
+    const scan = vi.spyOn(galleryApi, 'triggerManualScan');
+    const { promise, resolve } = Promise.withResolvers<Awaited<ReturnType<typeof galleryApi.updateHeicImportSetting>>>();
+    const save = vi.spyOn(galleryApi, 'updateHeicImportSetting').mockReturnValueOnce(promise);
+    const wrapper = mountSettingsView();
+    const control = wrapper.get('button[aria-labelledby="heic-import-label"]');
+    expect(control.attributes('disabled')).toBeDefined();
+    expect(wrapper.get('#heic-import-status').text()).toBe('Loading HEIC import settings…');
+    await flushPromises();
+
+    const card = wrapper.findAll('section.card').find(section => section.find('h2').exists() && section.get('h2').text() === 'Scan Library')!;
+    expect(card.get('button[role="switch"]').element).toBe(control.element);
+    expect(card.text()).toContain('Experimental');
+    expect(card.text()).toContain('Include supported HEIC/HEIF photos from local sources. Run a scan after enabling.');
+    expect(card.text().indexOf('Import HEIC/HEIF photos')).toBeLessThan(card.text().indexOf('Scan for changes'));
+    expect(control.attributes('aria-checked')).toBe('false');
+    expect(control.attributes('disabled')).toBeUndefined();
+
+    await control.trigger('click');
+    expect(save).toHaveBeenCalledWith(true);
+    expect(control.attributes('disabled')).toBeDefined();
+    expect(wrapper.get('#heic-import-status').text()).toBe('Saving HEIC import settings…');
+    expect(card.findAll('button').every(button => button.attributes('disabled') !== undefined)).toBe(true);
+    resolve({ enabled: true, managedByEnvironment: false, libraryWorkPending: false });
+    await flushPromises();
+    expect(control.attributes('aria-checked')).toBe('true');
+    expect(wrapper.get('#heic-import-status').text()).toBe('HEIC import setting saved.');
+
+    save.mockResolvedValueOnce({ enabled: false, managedByEnvironment: false, libraryWorkPending: false });
+    await control.trigger('click');
+    await flushPromises();
+    expect(save).toHaveBeenLastCalledWith(false);
+    expect(control.attributes('aria-checked')).toBe('false');
+    expect(scan).not.toHaveBeenCalled();
+    await openGeneralSettingsSidebarTab(wrapper);
+    expect(wrapper.find('button[aria-labelledby="heic-import-label"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it('keeps the saved HEIC setting and shows an error when saving fails', async () => {
+    const save = vi.spyOn(galleryApi, 'updateHeicImportSetting').mockRejectedValue(new Error('Save failed'));
+    const wrapper = mountSettingsView();
+    await flushPromises();
+    const control = wrapper.get('button[aria-labelledby="heic-import-label"]');
+    await control.trigger('click');
+    await flushPromises();
+
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(control.attributes('aria-checked')).toBe('false');
+    expect(control.attributes('disabled')).toBeUndefined();
+    expect(control.element.closest('.card')?.querySelector('[role="alert"]')?.textContent?.trim())
+      .toBe('Could not save the HEIC import setting.');
+    wrapper.unmount();
+  });
+
+  it.each([true, false])('displays the effective managed HEIC setting when it is %s', async (enabled) => {
+    vi.mocked(galleryApi.fetchHeicImportSetting).mockResolvedValue({ enabled, managedByEnvironment: true, libraryWorkPending: false });
+    const save = vi.spyOn(galleryApi, 'updateHeicImportSetting');
+    const wrapper = mountSettingsView();
+    await flushPromises();
+
+    const control = wrapper.get('button[aria-labelledby="heic-import-label"]');
+    expect(control.attributes('aria-checked')).toBe(String(enabled));
+    expect(control.attributes('disabled')).toBeDefined();
+    expect(wrapper.get('#heic-import-status').text()).toBe('Managed by environment.');
+    await control.trigger('click');
+    expect(save).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it('restricts HEIC edits during queued and active scans', async () => {
+    const fetchSetting = vi.mocked(galleryApi.fetchHeicImportSetting);
+    fetchSetting.mockResolvedValueOnce({ enabled: false, managedByEnvironment: false, libraryWorkPending: true });
+    const save = vi.spyOn(galleryApi, 'updateHeicImportSetting');
+    const appStore = useAppStore();
+    const stats = createAppStatus();
+    appStore.$patch({ stats });
+    const wrapper = mountSettingsView();
+    await flushPromises();
+
+    const controlSelector = 'button[aria-labelledby="heic-import-label"]';
+    expect(wrapper.get(controlSelector).attributes('disabled')).toBeDefined();
+    expect(wrapper.get('#heic-import-status').text()).toBe('Wait for the current scan or rebuild to finish.');
+    await wrapper.get(controlSelector).trigger('click');
+
+    await openGeneralSettingsSidebarTab(wrapper);
+    appStore.$patch({ stats: { ...stats, scan: { ...stats.scan, isScanning: true } } });
+    await router.push('/settings#library');
+    await flushPromises();
+    expect(wrapper.get(controlSelector).attributes('disabled')).toBeDefined();
+    await wrapper.get(controlSelector).trigger('click');
+    expect(save).not.toHaveBeenCalled();
+
+    appStore.$patch({ stats: { ...stats, scan: { ...stats.scan, isScanning: false } } });
+    await flushPromises();
+    expect(wrapper.get(controlSelector).attributes('disabled')).toBeUndefined();
+    wrapper.unmount();
   });
 
   it('renders the combined feed defaults card with separate home and reels groups', async () => {
@@ -213,10 +408,9 @@ describe('SettingsView', () => {
 
     await openGeneralSettingsSidebarTab(wrapper);
 
-    appStore.$patch({
-      loadingStats: false,
-      stats: createAppStatus('recent', 'random', 'oldest')
-    });
+    const loadedStatus = createAppStatus('recent', 'random', 'oldest');
+    loadedStatus.preferences.allowDownloads = false;
+    appStore.$patch({ loadingStats: false, stats: loadedStatus });
 
     await flushPromises();
 
@@ -224,6 +418,8 @@ describe('SettingsView', () => {
     expect(homeButton?.text()).toContain('Recent');
     expect(reelsButton?.text()).toContain('Random');
     expect(folderButton?.text()).toContain('Oldest First');
+    const downloadToggle = wrapper.findAll('button[role="switch"]').find(button => button.text() === 'Toggle download buttons')!;
+    expect(downloadToggle.attributes('aria-checked')).toBe('false');
 
     const saveButton = wrapper
       .findAll('button')
@@ -243,7 +439,7 @@ describe('SettingsView', () => {
     await flushPromises();
     await openGeneralSettingsSidebarTab(wrapper);
 
-    const languageSelect = wrapper.get('select');
+    const languageSelect = wrapper.get('select[id]');
     expect((languageSelect.element as HTMLSelectElement).value).toBe('en');
 
     await languageSelect.setValue('es');
@@ -270,7 +466,7 @@ describe('SettingsView', () => {
     await flushPromises();
     await openGeneralSettingsSidebarTab(wrapper);
 
-    await wrapper.get('select').setValue('zh');
+    await wrapper.get('select[id]').setValue('zh');
     await flushPromises();
 
     const saveButton = wrapper
@@ -305,7 +501,7 @@ describe('SettingsView', () => {
 
     const localeOverrideNotice = wrapper.get('[data-testid="locale-override-notice"]');
     expect(localeOverrideNotice.attributes('role')).toBe('status');
-    expect(localeOverrideNotice.attributes('class')).toContain('bg-[rgba(24,119,242,0.08)]');
+    expect(localeOverrideNotice.attributes('class')).toContain('bg-[rgba(var(--accent-rgb),0.08)]');
     expect(localeOverrideNotice.text()).toContain('El valor predeterminado de la app es Chino.');
     expect(localeOverrideNotice.text()).toContain('Este navegador está usando temporalmente Español');
     expect(localeOverrideNotice.text()).toContain('configuración solo de este navegador');
@@ -341,7 +537,7 @@ describe('SettingsView', () => {
 
     expect(wrapper.text()).toContain('Legacy derivative migration pending');
     expect(wrapper.text()).toContain('24 indexed media records still use the old mirrored thumbnail and preview paths.');
-    expect(wrapper.text()).toContain('Run Scan Library to move legacy mirrored thumbnails and previews into the asset-key storage layout.');
+    expect(wrapper.text()).toContain('Run a scan to move legacy mirrored thumbnails and previews into the asset-key storage layout.');
     expect(wrapper.text()).toContain('This keeps the current thumbnail paths and does not migrate legacy mirrored derivatives.');
   });
 
@@ -360,10 +556,10 @@ describe('SettingsView', () => {
 
     expect(wrapper.text()).toContain('Carousel folder update pending');
     expect(wrapper.text()).toContain(
-      'The saved Carousel folder mode has not been applied to the index. Run Scan Library to update folders and posts.'
+      'The saved Carousel folder mode has not been applied to the index. Run a scan to update folders and posts.'
     );
     expect(wrapper.text()).toContain(
-      'Run Scan Library to apply the saved Carousel folder mode to indexed folders and posts.'
+      'Run a scan to apply the saved Carousel folder mode to indexed folders and posts.'
     );
     expect(wrapper.text()).not.toContain('settings.library.carouselReconciliation');
     expect(wrapper.text()).not.toContain('settings.library.scanActionNote.carouselReconciliation');
@@ -424,6 +620,76 @@ describe('SettingsView', () => {
     await flushPromises();
 
     expect(wrapper.text()).not.toContain('Places from photo GPS data');
+  });
+
+  it('keeps download visibility and unrelated edits pending until Save changes', async () => {
+    const appStore = useAppStore();
+    appStore.$patch({ stats: createAppStatus() });
+    vi.spyOn(appStore, 'fetchStats').mockResolvedValue();
+    const updatedStats = createAppStats();
+    updatedStats.preferences.allowDownloads = false;
+    const updateDownloads = vi.spyOn(galleryApi, 'updateAllowDownloads').mockResolvedValue(updatedStats);
+    const updateReels = vi.spyOn(galleryApi, 'updateReelsFeedDefault').mockResolvedValue({ defaultMode: 'recommended' });
+    const updateExcluded = vi.spyOn(galleryApi, 'updateExcludedFolders');
+    const wrapper = mountSettingsView();
+    await flushPromises();
+    await openGeneralSettingsSidebarTab(wrapper);
+
+    const [, reelsButton] = wrapper.findAll('button[aria-expanded]');
+    await reelsButton!.trigger('click');
+    await wrapper.findAll('button').find(button => button.text().includes('Recommended'))!.trigger('click');
+    const toggle = wrapper.findAll('button[role="switch"]').find(button => button.text() === 'Toggle download buttons')!;
+    await toggle.trigger('click');
+    await flushPromises();
+
+    expect(toggle.attributes('aria-checked')).toBe('false');
+    expect(appStore.allowDownloads).toBe(true);
+    expect(updateDownloads).not.toHaveBeenCalled();
+    expect(updateReels).not.toHaveBeenCalled();
+    expect(updateExcluded).not.toHaveBeenCalled();
+
+    await wrapper.findAll('button').find(button => button.text() === 'Save changes')!.trigger('click');
+    await flushPromises();
+    expect(updateDownloads).toHaveBeenCalledExactlyOnceWith(false);
+    expect(updateReels).toHaveBeenCalledExactlyOnceWith('recommended');
+    expect(updateExcluded).not.toHaveBeenCalled();
+    expect(appStore.allowDownloads).toBe(false);
+    expect(wrapper.text()).toContain('App-wide defaults were updated.');
+    wrapper.unmount();
+  });
+
+  it('saves download visibility explicitly and keeps a failed change available for retry', async () => {
+    const appStore = useAppStore();
+    appStore.$patch({ stats: createAppStatus() });
+    vi.spyOn(appStore, 'fetchStats').mockImplementation(async () => {
+      appStore.stats = createAppStatus();
+    });
+    const updatedStats = createAppStats();
+    updatedStats.preferences.allowDownloads = false;
+    const updateDownloads = vi.spyOn(galleryApi, 'updateAllowDownloads')
+      .mockRejectedValueOnce(new Error('Could not save download visibility.'))
+      .mockResolvedValueOnce(updatedStats);
+    const wrapper = mountSettingsView();
+    await flushPromises();
+    await openGeneralSettingsSidebarTab(wrapper);
+    const toggle = wrapper.findAll('button[role="switch"]').find(button => button.text() === 'Toggle download buttons')!;
+    await toggle.trigger('click');
+    await wrapper.findAll('button').find(button => button.text() === 'Save changes')!.trigger('click');
+    await flushPromises();
+
+    expect(wrapper.text()).toContain('Could not save download visibility.');
+    expect(appStore.allowDownloads).toBe(true);
+    expect(toggle.attributes('aria-checked')).toBe('false');
+    const retry = wrapper.findAll('button').find(button => button.text() === 'Save changes')!;
+    expect(retry.attributes('disabled')).toBeUndefined();
+
+    vi.mocked(appStore.fetchStats).mockResolvedValue();
+    await retry.trigger('click');
+    await flushPromises();
+    expect(updateDownloads).toHaveBeenCalledTimes(2);
+    expect(appStore.allowDownloads).toBe(false);
+    expect(wrapper.text()).toContain('Download button visibility was saved.');
+    wrapper.unmount();
   });
 
   it('saves the reels default from the general settings card', async () => {
@@ -616,7 +882,7 @@ describe('SettingsView', () => {
 
     const saveButton = wrapper
       .findAll('button')
-      .find((button) => button.text().includes('Guardar'));
+      .find((button) => button.text() === 'Guardar cambios');
 
     expect(saveButton).toBeDefined();
 
@@ -790,8 +1056,8 @@ describe('SettingsView', () => {
     await flushPromises();
 
     expect(wrapper.text()).toContain('Carousel folder update pending');
-    expect(wrapper.text()).toContain('Run Scan Library to update folders and posts.');
-    const scanButton = wrapper.findAll('button').find((button) => button.text() === 'Run Scan Library');
+    expect(wrapper.text()).toContain('Run a scan to update folders and posts.');
+    const scanButton = wrapper.findAll('button').find((button) => button.text() === 'Scan for changes');
     expect(scanButton?.attributes('disabled')).toBeUndefined();
 
     await openGeneralSettingsSidebarTab(wrapper);
@@ -819,7 +1085,7 @@ describe('SettingsView', () => {
     await flushPromises();
 
     expect(wrapper.text()).toContain('Rebuild Library Index below to apply it to the current gallery location.');
-    const scanButton = wrapper.findAll('button').find((button) => button.text() === 'Run Scan Library');
+    const scanButton = wrapper.findAll('button').find((button) => button.text() === 'Scan for changes');
     const rebuildButton = wrapper.findAll('button').find((button) => button.text() === 'Rebuild Library Index');
     expect(scanButton?.attributes('disabled')).toBeDefined();
     expect(rebuildButton?.attributes('disabled')).toBeUndefined();
@@ -895,5 +1161,38 @@ describe('SettingsView', () => {
     expect(updateCarouselsSpy).toHaveBeenCalledWith(true);
     expect(wrapper.text()).toContain('Carousel folder behavior was saved. Run a library scan to apply it.');
     expect(wrapper.text()).not.toContain('Stories folder behavior was saved');
+  });
+
+  it('runs quick scans and derivative repairs from their explicit library actions', async () => {
+    const appStore = useAppStore();
+    appStore.$patch({ stats: createAppStatus() });
+    vi.spyOn(appStore, 'fetchStats').mockResolvedValue();
+    const foldersStore = useFoldersStore();
+    const feedStore = useFeedStore();
+    vi.spyOn(foldersStore, 'fetchFolders').mockResolvedValue(undefined);
+    vi.spyOn(feedStore, 'loadInitial').mockResolvedValue(undefined);
+    const triggerScanSpy = vi
+      .spyOn(galleryApi, 'triggerManualScan')
+      .mockResolvedValue({ ok: true, lastScan: null });
+
+    const wrapper = mountSettingsView();
+    await flushPromises();
+
+    const quickScanButton = wrapper
+      .findAll('button')
+      .find((button) => button.text() === 'Scan for changes');
+    const repairScanButton = wrapper
+      .findAll('button')
+      .find((button) => button.text() === 'Scan and repair derivatives');
+    expect(quickScanButton).toBeDefined();
+    expect(repairScanButton).toBeDefined();
+
+    await quickScanButton!.trigger('click');
+    await flushPromises();
+    expect(triggerScanSpy).toHaveBeenNthCalledWith(1, { repairDerivatives: false });
+
+    await repairScanButton!.trigger('click');
+    await flushPromises();
+    expect(triggerScanSpy).toHaveBeenNthCalledWith(2, { repairDerivatives: true });
   });
 });

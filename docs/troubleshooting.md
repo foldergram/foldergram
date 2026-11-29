@@ -1,6 +1,6 @@
 ---
 title: Troubleshooting
-description: Common Foldergram issues and the exact implementation details behind them.
+description: Diagnose and resolve storage, scanning, playback, and access problems.
 ---
 
 # Troubleshooting
@@ -33,6 +33,24 @@ database. That means indexed state disappears when the process stops.
 
 Fix the configured database directory first.
 
+## Folders load but images or videos report permission denied
+
+Files can be indexed even when the server cannot read their cached thumbnails
+or previews. Check the API response or server log for `EACCES` and the affected
+path. The server account needs read access to media files and read, write, and
+directory traversal access to `THUMBNAILS_DIR` and `PREVIEWS_DIR`.
+
+On Linux or WSL, if the server account owns the generated cache directories,
+restore owner access with your configured paths:
+
+```bash
+chmod -R u+rwX /path/to/data/thumbnails /path/to/data/previews
+```
+
+This changes permissions on generated caches. It does not require rescanning
+the library or rebuilding the database. If access is still denied on a
+Windows-mounted drive, check the Windows permissions for those paths as well.
+
 ## Startup stops after an upgrade
 
 Foldergram now runs pending SQLite migrations before it serves requests. If the
@@ -55,12 +73,71 @@ their schema work began. If the log instead reports a partially present schema,
 do not delete the database; restore a known-good `gallery.sqlite` backup and
 retry the upgrade.
 
+## Startup reports `database is locked` and the app keeps loading
+
+This is a SQLite lock error. If it stops the API process, the development
+client may also report `ECONNRESET` or `ECONNREFUSED` for `/api/` requests.
+
+Close other Foldergram instances and database tools that have the same
+`<DB_DIR>/gallery.sqlite` open, then restart Foldergram. A database viewer with
+an unfinished read transaction can also block a write. Do not delete the
+database or its journal files to clear a lock.
+
+Foldergram allows up to five seconds for temporary SQLite locks during startup
+migrations, startup schema checks, and normal database access. A persistent lock
+can still prevent startup; close the process holding it before restarting.
+
+File-backed databases use WAL mode with `synchronous=NORMAL`. While the app is
+running, you may see `gallery.sqlite-wal` and `gallery.sqlite-shm` beside the
+database. That is normal; a clean shutdown checkpoints and releases them. If
+shutdown logs `SQLite WAL checkpoint incomplete`, another connection prevented
+the checkpoint. Close that connection and restart and stop Foldergram, or keep
+the WAL sidecars with any database backup. Do not delete those files to clear a
+lock.
+
+Keep `DB_DIR` on a local filesystem inside the host. WAL requires reliable
+shared-memory and file-locking behavior, so avoid NFS, SMB, or other network
+mounts for the database unless you have validated SQLite locking on that
+storage. The gallery and generated derivative directories can still live on a
+separate or network mount.
+
+Changing between Windows and WSL paths can trigger gallery relocation
+validation even when both paths refer to the same library. Foldergram updates
+the cached source paths in one transaction. A failed path update rolls back
+the entire batch.
+
+For WSL installations with recurring lock problems or slow database reads on a
+Windows-mounted drive, you can keep the database on the Linux filesystem while leaving media on the
+Windows drive. Setting only `DATA_ROOT` to a path under `/mnt/c` or `/mnt/d`
+also places the database there unless `DB_DIR` is set separately. Windows-mounted
+storage adds overhead to SQLite reads from Linux; [Microsoft recommends the WSL
+filesystem for Linux workloads](https://learn.microsoft.com/en-us/windows/wsl/filesystems#file-storage-and-performance-across-file-systems).
+
+Stop all processes using the database, back it up, copy the
+existing database to the new directory, and set `DB_DIR` in `.env` to that
+directory before restarting. Preserve any `gallery.sqlite-wal`,
+`gallery.sqlite-shm`, or `gallery.sqlite-journal` files with the database if
+they remain after shutdown; do not copy an actively used database.
+
+## Settings reports a permanent deletion recovery warning
+
+Foldergram retries unfinished permanent deletions at startup and before later
+maintenance work. If one journal cannot be restored or cleaned safely, its
+quarantined files and journal are left untouched. The failure is logged and
+shown in Settings, but it does not prevent the server from starting or the rest
+of the library from being used.
+
+Do not manually delete the named journal or quarantine files unless you have
+first decided whether the affected post should be restored or permanently
+removed. A later recovery attempt can still use those files.
+
 ## Nothing is being indexed
 
 Start with the gallery structure rules:
 
 - files directly inside `GALLERY_ROOT` are ignored
 - hidden folders are ignored
+- a regular `.nofoldergram` file in a folder or any ancestor below `GALLERY_ROOT` excludes that entire subtree
 - a folder is indexed when it directly contains supported media
 - in reserved carousel mode, a folder is also indexed when `carousels/` has an immediate child containing supported media directly
 
@@ -130,6 +207,9 @@ after the retention window on a later successful full scan.
 That is intentional so temporary share outages or accidental moves do not
 immediately delete cached derivatives.
 
+Scans keep saved previews for unchanged videos. To free up space, follow the
+[preview cleanup steps](./media-processing.md#switch-existing-local-videos-to-streaming).
+
 ## A scan failed or completed with errors on a corrupt or unreadable media file
 
 Foldergram can now handle this in two different ways, depending on
@@ -150,6 +230,48 @@ This applies to supported media that reaches scan processing, including
 supported images and videos. Unsupported extensions, excluded folders, hidden
 paths, and files placed directly in `GALLERY_ROOT` are still ignored before
 this stage.
+
+## A video preview fails or an old cached preview will not play
+
+For source installs, make sure both `ffmpeg` and `ffprobe` are available to the
+server process. Docker images include them.
+
+Foldergram selects the first audio track whose codec has a decoder in the
+installed FFmpeg build, skipping unsupported tracks before it. A video with
+no audio remains silent. If audio exists but no track has an available decoder,
+preview generation reports an error. Check the scan error report for details;
+an available decoder does not guarantee that a damaged track can be decoded.
+
+Empty cached thumbnails and previews are treated as missing. Run **Scan and
+repair derivatives** to repair them in eager mode, or request the media again in
+lazy mode. Nonempty corrupt or truncated previews still require forced
+regeneration; Foldergram does not probe every cached video on each request.
+**Regenerate Thumbnails** only rebuilds thumbnails and video posters, so it
+does not repair a nonempty corrupt video preview.
+
+See [Video preview generation](/media-processing#video-preview-generation)
+for details on saved MP4 previews.
+
+## Streaming playback starts slowly or fails
+
+Videos that need conversion can take a little longer to start or seek. If the
+player offers **Retry playback**, try that first.
+
+- Check that the original video is still available and its gallery drive is mounted.
+- For source installs, make sure the server can run both `ffmpeg` and `ffprobe`.
+  Docker includes them. HDR conversion also needs the `zscale` and `tonemap` filters.
+- If several videos are playing, wait for an encoder to free up. If the cache
+  is full, check the available disk space and the [video playback settings](./configuration.md#video-playback).
+- If you still have the app open from before an upgrade, reload the page.
+
+## A video preview is missing
+
+Streaming videos use the original or temporary video segments, so there may be
+no saved MP4 preview. Some older videos also play their compatible MP4 originals
+directly.
+
+If the video still needs a saved preview, use **Scan and repair derivatives**
+in eager mode. In lazy mode, open the video to generate a missing preview.
 
 ## Moments are missing and highlights appear instead
 
@@ -181,6 +303,7 @@ Folder exclusions can come from:
 
 - `GALLERY_EXCLUDED_FOLDERS` in `.env` or Docker Compose
 - custom rules in `Settings -> General Settings`
+- a regular file named exactly `.nofoldergram` inside the folder or an ancestor below `GALLERY_ROOT`
 
 Check:
 
@@ -188,9 +311,16 @@ Check:
 - rules with a slash match one exact relative path below `GALLERY_ROOT`
 - env-backed rules require a restart to change
 - custom rules require `Save changes`, then a full scan from `Settings -> Scan & Library`
+- `.nofoldergram` must be a regular file, rather than a directory or symlink; a marker directly in `GALLERY_ROOT` is ignored
+- adding or removing markers triggers a debounced scan only in development mode; Docker and other production deployments require a manual full scan
 
 If the folder was already indexed before the rule existed, it will stay visible
 until that scan finishes and soft-removes it from the index.
+
+If an expected folder is missing, check it and its ancestors for `.nofoldergram`,
+as well as environment and Settings exclusions. Remove the marker and run a full
+scan to restore matching index records. The same check applies to missing story
+capsules and carousel posts.
 
 ## Videos or animated AVIF files fail to index or generate previews
 
@@ -205,11 +335,30 @@ not require these tools.
 
 ## A video opens from the original file instead of a generated preview
 
-That is a normal optimization. Foldergram streams the original file directly
-when the video is already suitable for browser playback under the current size
-and codec rules.
+Streaming uses the original when the browser can play it and the connection
+can handle it. Older videos and videos imported in preview mode can also play
+small, compatible MP4s directly. See the [video playback rules](./media-processing.md#direct-original-video-playback-for-legacy-and-preview-policies).
 
-See [Media Processing](/media-processing) for the exact conditions.
+## Video seeking is slow or playback stalls behind a reverse proxy
+
+Foldergram serves original media with `ETag`, `Last-Modified`, `Accept-Ranges`,
+and revalidation-friendly `Cache-Control` headers. The browser should revalidate
+metadata and request bounded byte ranges while seeking.
+
+If seeking works directly but fails through a reverse proxy:
+
+- forward `Range`, `If-Range`, `If-None-Match`, `If-Modified-Since`, `Cookie`, and `Host`
+- allow `206 Partial Content` responses through
+- avoid buffering long video responses when the proxy supports streaming controls
+- pass streaming requests through to Foldergram and respect their `private, no-store` headers
+- do not cache API responses by URL alone when cookies or folder-share grants affect access
+- do not alias `/thumbnails` or `/previews` to their filesystem directories without equivalent authorization
+- test against Foldergram directly to separate proxy behavior from the app
+
+Direct connections remain fully supported.
+
+See [Security](/security#reverse-proxy-deployments) and
+[Configuration](/configuration#reverse-proxy-deployments).
 
 ## The development watcher is not reacting
 
@@ -250,6 +399,6 @@ build from the same origin and the browser still has stale cached assets.
 
 ## Carousel scan warnings and reconciliation recovery
 
-Structural carousel warnings appear in **Settings → Scan & Library** without turning a successful scan into a processing failure. Move media placed directly in `carousels/` into a child folder; move nested media directly into that post child; split posts above 20 items; and expect a one-item child to become a normal post with a warning. If carousel children appear as ordinary folders, disable **Treat carousels folders as normal app folders**, save, then run **Scan Library**.
+Structural carousel warnings appear in **Settings → Scan & Library** without turning a successful scan into a processing failure. Move media placed directly in `carousels/` into a child folder; move nested media directly into that post child; split posts above 20 items; and expect a one-item child to become a normal post with a warning. If carousel children appear as ordinary folders, disable **Treat carousels folders as normal app folders**, save, then run **Scan for changes**.
 
-After changing the carousel folder setting, follow the pending update message in **Settings → Scan & Library**. Run **Scan Library** to apply the saved mode, or use **Rebuild Library Index** when Settings reports that a rebuild is required. The reminder remains visible until the index reflects the selected mode.
+After changing the carousel folder setting, follow the pending update message in **Settings → Scan & Library**. Run **Scan for changes** to apply the saved mode, or use **Rebuild Library Index** when Settings reports that a rebuild is required. The reminder remains visible until the index reflects the selected mode.

@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 
 import { i18n } from '../locales';
+import { useAppStore } from '../stores/app';
 import type { PostMediaItem } from '../types/api';
 import CarouselMediaStage from './CarouselMediaStage.vue';
 
@@ -89,5 +90,38 @@ describe('CarouselMediaStage', () => {
 
     // Should NOT have navigated because pointerdown was on an ignored element
     expect(wrapper.emitted('update:modelValue')).toBeUndefined();
+  });
+
+  it('shares explicit sound requests with other videos and persists them', async () => {
+    const wrapper = mount(CarouselMediaStage, { props: { items: mockItems } });
+    const player = wrapper.get('media-player');
+    await player.trigger('media-unmute-request');
+    expect(useAppStore().videoMuted).toBe(false);
+    expect(window.localStorage.getItem('foldergram-video-muted')).toBe('false');
+
+    await player.trigger('media-mute-request');
+    expect(useAppStore().videoMuted).toBe(true);
+    expect(window.localStorage.getItem('foldergram-video-muted')).toBe('true');
+    wrapper.unmount();
+  });
+
+  it('keeps the first slide aspect ratio in feeds and lets the viewer contain mixed slide sizes', async () => {
+    const items = [
+      { ...mockItems[1], imageId: 1, width: 2880, height: 1800 },
+      { ...mockItems[1], imageId: 2, width: 1200, height: 1800 }
+    ];
+    const wrapper = mount(CarouselMediaStage, {
+      props: { items, preferPreview: true },
+      global: { plugins: [i18n] }
+    });
+    expect((wrapper.element as HTMLElement).style.aspectRatio).toBe('2880 / 1800');
+    await wrapper.setProps({ modelValue: 1 });
+    expect((wrapper.element as HTMLElement).style.aspectRatio).toBe('2880 / 1800');
+    expect(wrapper.get('img').attributes('src')).toBe(items[1].previewUrl);
+
+    await wrapper.setProps({ fitContainer: true });
+    expect((wrapper.element as HTMLElement).style.aspectRatio).toBe('auto');
+    expect(wrapper.get('img').attributes('width')).toBe('1200');
+    expect(wrapper.get('img').attributes('height')).toBe('1800');
   });
 });

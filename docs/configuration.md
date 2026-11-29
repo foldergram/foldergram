@@ -5,8 +5,8 @@ description: Environment variables, excluded-folder rules, path behavior, and sc
 
 # Configuration
 
-For source installs, Foldergram reads `.env` from the repository root and
-validates it in `server/src/config/env.ts`.
+For source installs, set environment variables in `.env` at the repository
+root. Restart Foldergram after changing them.
 
 In the default Docker Compose setup, the container uses the image's built-in
 production defaults plus the mounted `./data/...` volumes. The source-install
@@ -23,19 +23,52 @@ yourself.
 | `DEV_CLIENT_PORT` | `4141` | Base Vite dev server port during `pnpm dev`. The client may fall forward through `4144`. The same range is allowed for non-production local-origin mutation checks. |
 | `DATA_ROOT` | `./data` | Base directory for app-managed storage. Other storage paths default under it unless overridden. |
 | `DATA_DIR` | unset | Optional alias that falls back into `DATA_ROOT` resolution when `DATA_ROOT` is absent. |
-| `GALLERY_ROOT` | `./data/gallery` | Source media root. Foldergram scans below this path. |
-| `GALLERY_EXCLUDED_FOLDERS` | unset | Comma-separated folder exclusion rules. Names match anywhere in the gallery tree; values with a slash match one exact relative path below `GALLERY_ROOT`. |
+| `GALLERY_ROOT` | `DATA_ROOT/gallery` | Primary media root. Add other locations in **Settings → Sources**. |
+| `GALLERY_EXCLUDED_FOLDERS` | unset | Comma-separated folder exclusion rules. Names match anywhere in the gallery tree; values with a slash match one exact path relative to each local source root. |
+| `GALLERY_WATCH_ENABLED` | `false` | Opt in to automatic filesystem scans in development after a manual scan or rebuild. Must be `true` or `false`; ignored in production. |
 | `DB_DIR` | `./data/db` | SQLite directory. Database file is `gallery.sqlite`, and startup Dbmate migrations run against it automatically when the directory is available. |
 | `THUMBNAILS_DIR` | `./data/thumbnails` | Generated thumbnail output root. |
 | `PREVIEWS_DIR` | `./data/previews` | Generated preview output root. |
-| `IMAGE_DETAIL_SOURCE` | `preview` | For image detail pages, use generated previews or stream originals. Videos ignore this flag. |
+| `VIDEO_DELIVERY_MODE` | `streaming` | How new local videos play. Use `previews` to save MP4 previews when needed. |
+| `HLS_CACHE_DIR` | `<DATA_ROOT>/hls-cache` | Where Foldergram keeps temporary video segments. |
+| `HLS_CACHE_MAX_BYTES` | `2147483648` (2 GiB) | Total space set aside for cached segments and conversions in progress. |
+| `HLS_CACHE_MAX_AGE_HOURS` | `24` | How long unused segments can stay in the cache. |
+| `HLS_TRANSCODE_CONCURRENCY` | `1` | How many video conversions can run at once. |
+| `IMAGE_DETAIL_SOURCE` | `preview` | For image details, use generated previews or stream originals. Local HEIC/HEIF always uses WebP for viewing. Videos follow their playback policy. |
+| `HEIC_ENABLED` | unset | Optional override for experimental local HEIC/HEIF imports. Either `true` or `false` takes precedence over the saved setting and locks the toggle. |
 | `DERIVATIVE_MODE` | `eager` | Generate derivatives during scans or lazily on the first protected derivative request. |
 | `LOG_VERBOSE` | `0` | Truthy values are `1`, `true`, `yes`, and `on`. |
-| `SCAN_MEDIA_ERROR_MODE` | `skip` | `skip` reports supported-media scan failures and continues. `fail` aborts on the first such error. |
+| `SCAN_MEDIA_ERROR_MODE` | `skip` | `skip` reports media and subtree directory-read failures and continues. `fail` aborts on the first such error. Source-root read failures always stop the scan. |
 | `SCAN_DISCOVERY_CONCURRENCY` | `4` | Discovery concurrency, validated from `1` to `32`. |
 | `SCAN_DERIVATIVE_CONCURRENCY` | `4` | Derivative concurrency, validated from `1` to `32`. |
-| `PUBLIC_DEMO_MODE` | `0` | When enabled, mutating API routes return `403` for read-only demo deployments. |
+| `PUBLIC_DEMO_MODE` | `0` | Blocks API writes for read-only demos. Streaming can still open and close playback sessions. |
 | `CSRF_TRUSTED_ORIGINS` | unset | Comma-separated extra browser origins allowed for mutating API requests. Useful behind reverse proxies or HTTPS terminators. |
+
+### Local HEIC and HEIF imports
+
+Enable **Import HEIC/HEIF photos** in **Settings → Scan & Library**. Imports
+are off by default. The preference saves immediately and applies from the next
+scan. Run a scan after enabling it to discover files already on disk.
+
+Explicitly setting `HEIC_ENABLED=true` or `HEIC_ENABLED=false` in the server
+environment overrides the saved preference. Settings then shows the effective
+value and **Managed by environment**. Remove the override and restart the server
+to return control to the saved preference. Previously indexed HEIC/HEIF photos
+remain available and continue to be reconciled with their originals when imports
+are off.
+
+### Optional HEIC tuning
+
+Foldergram applies these defaults automatically. Set these advanced options
+only when you need to change a processing limit.
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `HEIC_DECODE_CONCURRENCY` | `1` | Active HEIC worker limit, from 1 to 4 and capped by `SCAN_DERIVATIVE_CONCURRENCY`. Use one worker during testing. |
+| `HEIC_DECODE_QUEUE_LIMIT` | `32` | Pending HEIC jobs, from 1 to 128. |
+| `HEIC_MAX_INPUT_BYTES` | `67108864` | Maximum original size, from 1 to 67108864 bytes (64 MiB). |
+| `HEIC_MAX_PIXELS` | `64000000` | Maximum pixels per image, from 1 to 64000000 (64 MP). |
+| `HEIC_JOB_TIMEOUT_MS` | `60000` | Time allowed for worker admission and execution, from 100 to 120000 milliseconds (60 seconds by default). |
 
 ## Database migrations
 
@@ -62,6 +95,61 @@ new data that cannot be rolled back safely, startup stops instead of guessing.
 For source installs, use `pnpm migrate` if you want to apply pending
 migrations without starting the rest of the app.
 
+## SQLite concurrency and durability policy
+
+Foldergram stores its gallery index in SQLite. Every persistent connection to
+`gallery.sqlite` applies the same explicit policy:
+
+- `PRAGMA foreign_keys = ON`
+- `PRAGMA busy_timeout = 5000`
+- `PRAGMA journal_mode = WAL` for file-backed databases
+- `PRAGMA synchronous = NORMAL` when WAL is active
+
+If the database directory is unavailable and Foldergram falls back to an
+in-memory database, it does not force WAL mode.
+
+At startup, the resolved journal mode is logged once. WAL is enabled on a
+best-effort basis: if the database filesystem cannot provide WAL, Foldergram
+logs the resolved journal mode and continues instead of assuming that WAL is
+active.
+
+`busy_timeout` gives short overlapping writes up to five seconds to finish
+instead of failing immediately with `SQLITE_BUSY`. It does not make unlimited
+parallel writers safe. Run one Foldergram process against a database file at a
+time; do not treat WAL as a replacement for a networked database or as support
+for many application replicas.
+
+### Filesystem and backup requirements
+
+WAL depends on reliable shared-memory and file-locking behavior. Keep `DB_DIR`
+on a local filesystem inside the host, even when `GALLERY_ROOT` is mounted from
+a network share. Do not place the SQLite database on NFS or SMB-style storage
+unless that storage's locking behavior has been validated for SQLite.
+
+While the app is running, SQLite may create `gallery.sqlite-wal` and
+`gallery.sqlite-shm` beside the database. Foldergram runs a truncating WAL
+checkpoint on shutdown and logs `SQLite WAL checkpoint incomplete` when another
+connection, such as a database viewer with an open read transaction, prevents
+the checkpoint from completing.
+
+A main-file-only backup is safe only after every process and SQLite connection
+using the database has closed and the shutdown checkpoint has completed. When
+backing up the database:
+
+- for a main-file-only copy, stop Foldergram, close every other tool or process
+  using `gallery.sqlite`, and wait for shutdown to finish
+- otherwise include `gallery.sqlite`, `gallery.sqlite-wal`, and
+  `gallery.sqlite-shm` together from a stopped or consistently snapshotted
+  filesystem
+- never delete the WAL sidecars to force a main-file-only backup
+
+If the shutdown log reports an incomplete checkpoint, keep the WAL sidecars with
+the database backup or close the remaining connections and let Foldergram
+checkpoint cleanly on a later shutdown. Do not copy only the main database file
+from an actively running process. `GALLERY_ROOT`, `DB_DIR`, `THUMBNAILS_DIR`,
+and `PREVIEWS_DIR` remain independent; moving media to network storage does not
+require moving the database with it.
+
 ## Access protection configuration
 
 Shared-password protection is **not** configured in `.env`.
@@ -74,6 +162,25 @@ Instead:
 
 The built-in auth model is a small role-based password gate for one app
 instance, not a multi-user account system.
+
+## Reverse proxy deployments
+
+Foldergram does not require Nginx, Caddy, or another proxy. Direct HTTP access to
+the Node process remains the supported default, including byte-range video
+playback.
+
+If you deploy behind a reverse proxy:
+
+- proxy `/api`, `/thumbnails`, `/previews`, and media requests to Foldergram instead of serving generated directories directly
+- forward `Range`, `If-Range`, `If-None-Match`, `If-Modified-Since`, `Cookie`, and `Host`
+- allow `206` range responses and avoid buffering long video responses unnecessarily
+- do not ignore or rewrite `Cache-Control` on protected endpoints
+- do not cache API responses by URL alone when authentication or folder-share grants affect access
+- do not alias protected derivative directories unless the proxy enforces equivalent authorization
+- set `CSRF_TRUSTED_ORIGINS` when the browser-visible origin differs from the upstream host seen by Express
+
+See [Security](/security#reverse-proxy-deployments) for the access-control
+requirements and [API](/api#media-cache-behavior) for the response policies.
 
 ## Stories folders mode
 
@@ -126,7 +233,7 @@ Instead:
 
 ## Excluded folders
 
-Folder exclusions can come from two places:
+Folder exclusion rules can come from two places:
 
 - `GALLERY_EXCLUDED_FOLDERS` in `.env` or Docker Compose
 - custom rules saved from `Settings -> General Settings`
@@ -139,21 +246,78 @@ Behavior:
 - custom rules are stored in SQLite `app_settings` and can be changed at runtime
 - after changing custom rules, run a full scan from `Settings -> Scan & Library` so already-indexed matches are soft-removed from the library
 
+You can also exclude an individual subtree by placing an empty regular file
+named exactly `.nofoldergram` inside its containing folder below `GALLERY_ROOT`.
+This works alongside both rule sources without changing them. The marker name
+is fixed: there is no environment variable or Settings control to configure it,
+and the file contents are ignored. A marker directly in `GALLERY_ROOT` is ignored.
+
+With development watching enabled (`GALLERY_WATCH_ENABLED=true`), adding or
+removing a marker requests a debounced full scan,
+as does replacing a marker with a symlink or replacing a symlink with a regular
+marker file. Content-only changes do not request a scan.
+In Docker or other production deployments, run a manual full scan after changing
+markers. See [How It Works](./how-it-works#excluding-a-subtree-with-nofoldergram)
+for stories, carousel posts, and restoration behavior.
+
+## Download button visibility
+
+In **Settings → General Settings**, use **Show download buttons** and then
+**Save changes** to show or hide the original-file download buttons in the Home
+feed, post viewer, Reels, and stories. The setting defaults to enabled and is
+stored in SQLite as `library.allow_downloads`. It needs no restart or scan;
+other open browsers pick it up when their app status refreshes. There is no
+environment override. Existing source restrictions still apply when it is on.
+
+This controls the buttons only. Hiding them does not block original-file URLs,
+the **Open original file** action, or originals used for viewing and playback.
+It does not prevent visitors from copying media. Folder-share permissions remain
+separate; this setting does not grant shares access to library originals. See
+[Security](./security.md#download-button-visibility).
+
 ## Settings sections
 
 The Settings sidebar is split into:
 
 - `Scan & Library` for manual scans, thumbnail rebuilds, and library-index rebuilds
-- `General Settings` for Home/Reels defaults, default folder order, nested folder title format, stories and carousel folder modes, excluded folders, and save-and-scan notices tied to those app-wide rules
+- `General Settings` for app language, Home/Reels defaults, default folder order, nested folder title format, stories and carousel folder modes, download button visibility, excluded folders, and save-and-scan notices tied to those app-wide rules
 - `Places` for offline GeoNames preparation status and place-assignment rebuilds
 - `Security & Access` for admin, viewer, and public-mode controls
 - `System Status` for storage, index, and last-scan details
 
+## App language
+
+Choose the interface language in **Settings → General Settings**:
+
+| Language | Locale |
+| --- | --- |
+| English | `en` |
+| Spanish | `es` |
+| Chinese | `zh` |
+| German | `de` |
+
+Changing the selector applies immediately in the current browser and saves a
+local preference. Clicking **Save changes** also saves the selected language
+as the app-wide default for browsers without their own local preference,
+including the login screen.
+
+Foldergram uses the first available choice in this order:
+
+1. The browser's saved Foldergram language preference.
+2. The saved app-wide default.
+3. A supported browser language.
+4. English.
+
+Regional browser locales such as `de-AT` resolve to their supported base
+language. The language setting changes interface text; folder names and
+user-written captions remain as entered. There is no language environment
+variable.
+
 ## Path resolution rules
 
 - `DATA_ROOT` is the common fallback parent for the app's storage directories.
-- If you set only `DATA_ROOT=/mnt/foldergram`, the default paths become `/mnt/foldergram/gallery`, `/mnt/foldergram/db`, `/mnt/foldergram/thumbnails`, and `/mnt/foldergram/previews`.
-- Setting `GALLERY_ROOT`, `DB_DIR`, `THUMBNAILS_DIR`, or `PREVIEWS_DIR` overrides only that specific path.
+- If you set only `DATA_ROOT=/mnt/foldergram`, Foldergram uses the `gallery`, `db`, `thumbnails`, `previews`, and `hls-cache` subdirectories.
+- Setting an individual path such as `GALLERY_ROOT` or `HLS_CACHE_DIR` overrides only that path.
 - `DATA_DIR` is a legacy alias. It is used only when `DATA_ROOT` is unset.
 - Relative paths are resolved from the repository root.
 - Absolute paths are used as-is.
@@ -198,10 +362,15 @@ Accepted values:
 
 Behavior:
 
-- `eager` generates thumbnails and previews during scans
-- `lazy` still indexes metadata during scans, but missing files are generated on the first request to `/thumbnails/...` or `/previews/...` and then cached on disk
-- lazy mode applies to thumbnails and previews
-- lazy mode keeps derivative URLs deterministic because the stored asset-key derivative paths are still persisted in SQLite
+- `eager` generates thumbnails, video posters, and any required previews during scans.
+- `lazy` still indexes metadata during scans, but missing required files are
+  generated on the first request to `/thumbnails/...` or `/previews/...` and
+  then cached on disk
+- lazy mode applies to thumbnails and required previews
+- lazy mode keeps derivative URLs deterministic because the stored asset-key
+  derivative paths are still persisted in SQLite
+- for videos that qualify for direct playback under the preview policy, old
+  preview URLs can still serve the original
 
 ### Recommended combinations
 
@@ -221,6 +390,9 @@ Behavior:
 
 - `skip` is the default
 - `skip` reports supported-media failures during stat, metadata, derivative generation, and derivative-migration repair work, then continues scanning the rest of the library
+- directory read failures below a source root also report an error and skip that subtree; its existing indexed media, avatars, and folder scan state are preserved while readable sibling folders continue through indexing and derivative generation
+- story capsules and carousel post directories are skipped independently; incomplete discovery defers carousel history transfers and keeps a carousel folder-mode change pending until a later complete directory scan
+- a source-root read failure always stops the scan; unreadable content can be retried on the next scan
 - scans with skipped media finish as `completed_with_errors` instead of `completed`
 - admin-facing scan details keep a short sample in SQLite and point to the full per-run report under `<DATA_ROOT>/scan-errors/`
 - `fail` preserves fail-fast behavior for those same scan-time media errors
@@ -229,12 +401,60 @@ Behavior:
 
 ### Settings actions and lazy mode
 
-- `Scan Library` always refreshes index metadata.
+- **Scan for changes** is the primary scan action. It discovers additions,
+  updates, removals, and exclusions without verifying generated media for
+  unchanged assets. It sends `{"repairDerivatives": false}`.
+- **Scan and repair derivatives** is the secondary scan action. It performs the
+  same discovery and also checks generated media for unchanged files. It sends
+  `{"repairDerivatives": true}`.
 - `Rebuild Library Index` resets and rebuilds the SQLite-backed index. Existing sharded derivatives remain reusable when the same indexed rows survive the upgrade path.
-- In `DERIVATIVE_MODE=lazy`, neither a normal scan nor `Rebuild Library Index` pre-generates missing thumbnails or previews.
+- In `DERIVATIVE_MODE=lazy`, neither scan action nor `Rebuild Library Index` pre-generates missing thumbnails or required previews.
 - `Regenerate Thumbnails` remains a manual thumbnail and video-poster rebuild only. It does not rebuild previews.
 - When `SCAN_MEDIA_ERROR_MODE=skip` records media failures, the admin Settings view shows the full report path for that scan.
 - Runtime-only app-wide controls such as stories mode, carousel mode, and excluded folders live under `Settings -> General Settings`, while scan and rebuild actions live under `Settings -> Scan & Library`.
+
+External scripts can use the optional request body directly:
+
+```http
+POST /api/admin/rescan
+Content-Type: application/json
+
+{"repairDerivatives": false}
+```
+
+Omitting the body preserves the existing repair-default behavior. The
+`pnpm rescan` script keeps that default.
+
+## Video playback
+
+`VIDEO_DELIVERY_MODE` applies to new videos from the primary gallery and other
+local sources.
+
+| Value | What happens |
+| --- | --- |
+| `streaming` (default) | Plays a compatible original or prepares short video segments as you watch. |
+| `previews` | Saves MP4 previews for videos that need them. Smaller compatible MP4s can play directly. |
+
+For a source install, set the value in `.env` and restart Foldergram. For
+Docker, set it under the service's `environment` block and recreate the
+container with `docker compose up -d`.
+
+Changing the setting leaves existing videos on their current playback mode.
+In **Settings → Scan & Library**, you can switch existing local videos to the
+configured mode. Use [preview cleanup](./media-processing.md#switch-existing-local-videos-to-streaming)
+for `streaming` or [preview generation](./media-processing.md#switch-existing-local-videos-to-saved-previews)
+for `previews`. Immich playback uses its own settings.
+
+Use a writable location for `HLS_CACHE_DIR`. Keep it separate from your
+galleries, database, thumbnails, previews, and other app storage. In Docker,
+the path points inside the container. If you change it, mount that directory
+to keep the cache across container replacements.
+
+### Direct-playback video previews
+
+Videos imported under `previews` and existing videos from before streaming can
+still play eligible MP4 originals directly. Active folder shares may need a
+saved preview for these videos. See the [MP4 playback rules](./media-processing.md#direct-original-video-playback-for-legacy-and-preview-policies).
 
 ## Derivative layout upgrade
 
@@ -251,7 +471,9 @@ mirroring the gallery tree. Existing libraries migrate on the next full scan:
 
 ## Live scan progress
 
-Foldergram exposes live scan state in three places:
+Use the Library activity button while work is active, or open the Scan Library card under **Settings → Scan & Library**. Closing activity details leaves the scan running. The Library page also shows an inline summary above the search controls.
+
+Foldergram exposes live scan state through these endpoints.
 
 - `GET /api/status` includes the current viewer-safe `scan` snapshot alongside broader shell status
 - `GET /api/scan-progress` returns the same viewer-safe scan payload on its own for lighter polling
@@ -263,6 +485,16 @@ Scan phases behave as follows:
 - `discovery` reports discovered and processed folders and posts, but remains open-ended while the scanner is still finding additional folders
 - `derivatives` is determinate and reports queued-versus-completed jobs plus generated thumbnails and previews
 - completed runs can finish as `completed_with_errors` when `SCAN_MEDIA_ERROR_MODE=skip` records supported-media failures
+
+## Slow request logging
+
+To help profile large local libraries, the API logs slow work to the server console:
+
+- API requests that finish above 1000 ms log one line such as `Slow API request: GET /admin/stats` with the elapsed duration
+- internal indexed work that exceeds the same threshold logs a line such as `Slow request work: status.folder_count`
+- with `LOG_VERBOSE=1` the slow threshold drops to 250 ms so near-slow requests and scans are easier to spot
+- log lines use stable route names and never include query strings, file paths, or request contents
+- in development mode, API responses may also carry a `Server-Timing` header so browsers can show request timing in DevTools
 
 ## Managed path ignores
 
@@ -380,4 +612,8 @@ from `GET /api/admin/scan-progress` and from the `scan` field in
 
 ## Carousel-folder mode
 
-The SQLite setting `library.treat_carousels_as_folders` controls folders named `carousels`. Its default `false` value reserves `AppFolder/carousels/<post>/` for multi-item posts. Enable **Treat carousels folders as normal app folders** from **Settings → General Settings** to index those paths as ordinary folders instead. When no indexed path conflicts with the reserved name, Settings can show a dismissible Carousel Posts introduction with an expandable folder example. Existing path collisions produce a migration decision card that remains available until a mode is saved. Settings shows a pending update until a successful full scan has applied the saved mode. Use **Scan Library** under normal conditions, or **Rebuild Library Index** when the gallery location requires a new index. There is no `.env` equivalent.
+The SQLite setting `library.treat_carousels_as_folders` controls folders named `carousels`. Its default `false` value reserves `AppFolder/carousels/<post>/` for multi-item posts. Enable **Treat carousels folders as normal app folders** from **Settings → General Settings** to index those paths as ordinary folders instead. When no indexed path conflicts with the reserved name, Settings can show a dismissible Carousel Posts introduction with an expandable folder example. Existing path collisions produce a migration decision card that remains available until a mode is saved. Settings shows a pending update until a successful full scan has applied the saved mode. Use **Scan for changes** under normal conditions, or **Rebuild Library Index** when the gallery location requires a new index. There is no `.env` equivalent.
+
+## Optional Immich integration
+
+Settings → Sources supports encrypted, write-only API keys, explicit roots/albums, manual or scheduled sync, and environment/Docker-secret bootstrap. See [Immich integration](./immich.md) for permissions, supported versions, network configuration, selection semantics and cache/access policy. Local folders remain the default.

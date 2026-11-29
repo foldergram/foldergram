@@ -3,7 +3,7 @@
     <button
       class="rail-viewer__close"
       type="button"
-      aria-label="Close viewer"
+      :aria-label="t('media.closeViewer')"
       data-swipe-ignore="true"
       @click="emit('close')"
     >
@@ -49,7 +49,7 @@
         <button
           class="story-stage__pager story-stage__pager--left"
           type="button"
-          aria-label="Previous post"
+          :aria-label="t('post.viewer.previous')"
           :disabled="!canGoPreviousImage"
           @click="showPreviousImage"
         >
@@ -102,12 +102,12 @@
 
             <div class="story-stage__controls">
               <a
-                v-if="appStore.allowDownloads && downloadOriginalMediaUrl"
+                v-if="appStore.allowDownloads && displayImage?.originalDownloadsAllowed !== false && downloadOriginalMediaUrl"
                 class="story-stage__control-button"
                 :href="downloadOriginalMediaUrl"
                 download
-                aria-label="Download original file"
-                title="Download original file"
+                :aria-label="t('post.viewer.downloadOriginalFile')"
+                :title="t('post.viewer.downloadOriginalFile')"
                 data-swipe-ignore="true"
               >
                 <svg class="h-4 w-4" viewBox="0 0 24 24" role="presentation">
@@ -124,7 +124,7 @@
               <button
                 class="story-stage__control-button"
                 type="button"
-                :aria-label="isPaused ? 'Resume playback' : 'Pause playback'"
+                :aria-label="isPaused ? t('media.resumePlayback') : t('media.pausePlayback')"
                 data-swipe-ignore="true"
                 @click="togglePaused"
               >
@@ -142,21 +142,46 @@
           <button
             class="story-stage__image-nav story-stage__image-nav--left"
             type="button"
-            aria-label="Previous post"
+            :aria-label="t('post.viewer.previous')"
             :disabled="!canGoPreviousImage"
             @click="showPreviousImage"
           />
           <button
             class="story-stage__image-nav story-stage__image-nav--right"
             type="button"
-            aria-label="Next post"
+            :aria-label="t('post.viewer.next')"
             :disabled="!canGoNextImage"
             @click="showNextImage"
           />
 
           <div class="story-stage__surface" :style="activeStageTransitionStyle">
+            <media-player
+              v-if="displayImage?.videoPlaybackUrl"
+              :key="displayImage.videoPlaybackUrl"
+              ref="streamingVideo"
+              class="story-stage__video"
+              :src.prop="streaming.source.value"
+              :title.prop="displayImage.filename"
+              :muted.prop="appStore.videoMuted"
+              :storage.prop="videoMuteStorage"
+              :playsInline.prop="true"
+              :loop.prop="false"
+              load="eager"
+              preload="metadata"
+              @time-update="syncStreamingStoryTiming"
+              @ended="handleStoryVideoEnded"
+              @play="handleStreamingStoryPlay"
+              @pause="handleStreamingStoryPause"
+            >
+              <media-provider :loaders.prop="streaming.loaders" />
+              <LocalVideoFeedback
+                :poster="displayImage.thumbnailUrl"
+                :state="streaming.state.value"
+                @retry="retryStreamingStory"
+              />
+            </media-player>
             <video
-              v-if="displayImage?.mediaType === 'video'"
+              v-else-if="displayImage?.mediaType === 'video'"
               :key="`video-${displayImage.id}`"
               ref="videoElement"
               class="story-stage__video"
@@ -182,7 +207,7 @@
               :retry-while="appStore.isScanning"
             />
             <div v-else class="story-stage__empty">
-              Loading {{ railSingularLabel.toLowerCase() }}…
+              {{ t('common.loadingLabel', { label: inlineRailSingularLabel }) }}
             </div>
           </div>
 
@@ -195,7 +220,7 @@
                 data-swipe-ignore="true"
                 @click="retryCurrentCapsule"
               >
-                Retry
+                {{ t('common.retry') }}
               </button>
             </div>
             <div class="grid gap-[0.18rem]">
@@ -208,7 +233,7 @@
         <button
           class="story-stage__pager story-stage__pager--right"
           type="button"
-          aria-label="Next post"
+          :aria-label="t('post.viewer.next')"
           :disabled="!canGoNextImage"
           @click="showNextImage"
         >
@@ -256,6 +281,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import { useI18n } from 'vue-i18n';
 
 import { useHorizontalSwipe } from '../composables/useHorizontalSwipe';
 import { i18n } from '../locales';
@@ -265,6 +291,13 @@ import { formatFolderTitle } from '../utils/folder-titles';
 import { getOriginalMediaDownloadUrl } from '../utils/original-media';
 import Avatar from './Avatar.vue';
 import ResilientImage from './ResilientImage.vue';
+import 'vidstack/bundle';
+import type { MediaPlayerElement } from 'vidstack/elements';
+import type { MediaPauseEvent, MediaPlayEvent, MediaTimeUpdateEvent } from 'vidstack';
+import { useLocalVideoPlayback } from '../composables/useLocalVideoPlayback';
+import { useNativeVideoMuteSync } from '../composables/useNativeVideoMuteSync';
+import { createVideoMuteStorage } from '../utils/video-mute';
+import LocalVideoFeedback from './LocalVideoFeedback.vue';
 
 const STORY_IMAGE_AUTO_ADVANCE_MS = 4200;
 const CAPSULE_SWITCH_ANIMATION_MS = 360;
@@ -309,7 +342,12 @@ function formatCapsuleDateContext(capsule: RailCapsule) {
   return capsule.dateContext;
 }
 
+const { t, locale } = useI18n();
 const appStore = useAppStore();
+// German capitalizes nouns, so the rail label keeps its casing when used inline.
+const inlineRailSingularLabel = computed(() =>
+  locale.value === 'de' ? props.railSingularLabel : props.railSingularLabel.toLowerCase()
+);
 const activeCapsuleId = ref(props.initialId);
 const activeImageIndex = ref(0);
 const activeSlideDurationMs = ref(STORY_IMAGE_AUTO_ADVANCE_MS);
@@ -319,6 +357,9 @@ const activeCapsuleTransitionId = ref<string | null>(null);
 const transitionPending = ref(false);
 const isCapsuleSwitching = ref(false);
 const videoElement = ref<HTMLVideoElement | null>(null);
+const streamingVideo = ref<MediaPlayerElement | null>(null);
+const videoMuteStorage = createVideoMuteStorage(() => appStore.videoMuted);
+useNativeVideoMuteSync(streamingVideo, () => appStore.videoMuted, muted => appStore.setVideoMuted(muted));
 
 let previousBodyOverflow = '';
 let animationFrameId = 0;
@@ -336,6 +377,10 @@ const activeImages = computed(() =>
   props.store.currentCapsule?.id === activeCapsuleId.value ? props.store.currentImages : []
 );
 const displayImage = computed<FeedItem | null>(() => activeImages.value[activeImageIndex.value] ?? activeCapsule.value?.coverImage ?? null);
+const streaming = useLocalVideoPlayback(() => displayImage.value?.videoPlaybackUrl, {
+  autoplay: () => !isPaused.value,
+  onAutoplayBlocked: () => { isPaused.value = true; }
+});
 const displayFolderTitle = computed(() =>
   displayImage.value ? formatFolderTitle(displayImage.value, appStore.nestedFolderTitleFormat) : ''
 );
@@ -524,7 +569,7 @@ function togglePaused() {
 
   if (isPaused.value) {
     stopAutoplay();
-    syncMediaPlayback();
+    syncMediaPlayback(true);
     return;
   }
 
@@ -532,7 +577,7 @@ function togglePaused() {
     startImageAutoplay();
   }
 
-  syncMediaPlayback();
+  syncMediaPlayback(true);
 }
 
 function canStartStageSwipe(event: PointerEvent) {
@@ -718,7 +763,27 @@ async function handleKeydown(event: KeyboardEvent) {
   }
 }
 
-function syncMediaPlayback() {
+function syncStreamingStoryTiming(event: MediaTimeUpdateEvent) {
+  if (!isCurrentStreamingPlayer(event)) return;
+  const position = event.detail.currentTime;
+  const duration = streamingVideo.value?.duration ?? 0;
+  if (duration > 0) activeSlideDurationMs.value = duration * 1000;
+  activeSlideElapsedMs.value = position * 1000;
+}
+
+function retryStreamingStory() {
+  isPaused.value = false;
+  void streaming.play();
+}
+
+function syncMediaPlayback(explicit = false) {
+  if (streaming.source.value) {
+    if (explicit) {
+      if (isPaused.value) streaming.pause();
+      else void streaming.play();
+    }
+    return;
+  }
   const player = videoElement.value;
   if (!player || displayImage.value?.mediaType !== 'video') {
     return;
@@ -754,12 +819,29 @@ function handleStoryVideoPause() {
     return;
   }
 
-  if (videoElement.value?.ended) {
+  if (videoElement.value?.ended || streamingVideo.value?.state.ended) {
     return;
   }
 
   isPaused.value = true;
   syncStoryVideoTiming();
+}
+
+function handleStreamingStoryPause(event: MediaPauseEvent) {
+  if (!isCurrentStreamingPlayer(event)) return;
+  // Vidstack dispatches its terminal pause just before setting `state.ended`.
+  // It must not turn the next story into an intentionally paused video.
+  if (event.triggers.hasType('end') || event.triggers.hasType('foldergram-suspend')) return;
+  handleStoryVideoPause();
+}
+
+function handleStreamingStoryPlay(event: MediaPlayEvent) {
+  if (isCurrentStreamingPlayer(event)) handleStoryVideoPlay();
+}
+
+function isCurrentStreamingPlayer(event: Event) {
+  return event.currentTarget === streamingVideo.value &&
+    streamingVideo.value?.state.source.src === displayImage.value?.videoPlaybackUrl;
 }
 
 async function handleStoryVideoEnded() {
@@ -965,6 +1047,23 @@ onUnmounted(() => {
 }
 
 .story-stage__video {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.story-stage__video :deep(media-provider) {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.story-stage__video :deep(video) {
+  display: block;
   width: 100%;
   height: 100%;
   object-fit: contain;

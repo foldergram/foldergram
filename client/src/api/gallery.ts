@@ -18,6 +18,7 @@ import type {
   FolderStoriesPayload,
   FolderStoryFeedPayload,
   HomeFeedDefaultSetting,
+  HeicImportSetting,
   UpdateCollectionResult,
   UpdateExcludedFoldersSettingResult,
   NestedFolderTitleFormatSetting,
@@ -54,7 +55,12 @@ import type {
   RebuildLibraryResult,
   RebuildThumbnailsResult,
   ScanProgress,
+  ScanRunSummary,
+  ScanControl,
+  ScanOperationStatus,
   FolderSummary,
+  FolderDirectoryQuery,
+  FolderDirectoryPayload,
   TrashImageResult,
   TrashImagesPayload
 } from '../types/api';
@@ -82,6 +88,7 @@ export function fetchReels(
   options: {
     lastFolder?: string | null;
     recentFolders?: string[];
+    cursor?: string | null;
   } = {}
 ) {
   const params = new URLSearchParams({
@@ -100,6 +107,10 @@ export function fetchReels(
 
   if (options.recentFolders && options.recentFolders.length > 0) {
     params.set('recentFolders', options.recentFolders.join(','));
+  }
+
+  if (options.cursor) {
+    params.set('cursor', options.cursor);
   }
 
   return requestJson<PaginatedReels>(`/api/reels?${params.toString()}`);
@@ -126,6 +137,17 @@ export function fetchMomentFeed(id: string, page = 1, limit = 24) {
 export async function fetchFolders() {
   const payload = await requestJson<{ items: FolderSummary[] }>('/api/folders');
   return payload.items;
+}
+
+export function fetchFolderDirectory(query: FolderDirectoryQuery = {}) {
+  const params = new URLSearchParams({
+    page: String(query.page ?? 1),
+    limit: String(query.limit ?? 50),
+    sort: query.sort ?? 'recent-desc'
+  });
+  if (query.q) params.set('q', query.q);
+  if (query.pathPrefix) params.set('pathPrefix', query.pathPrefix);
+  return requestJson<FolderDirectoryPayload>(`/api/folders?${params.toString()}`);
 }
 
 export function fetchFolder(slug: string) {
@@ -282,12 +304,13 @@ export function fetchSharedImage(id: number, mediaType?: 'image' | 'video') {
   return fetchSharedDetail('images', id, mediaType);
 }
 
-export function fetchImage(id: number, mediaType?: 'image' | 'video') {
+export function fetchImage(id: number, mediaType?: 'image' | 'video', folderSlug?: string) {
   const params = new URLSearchParams();
   if (mediaType) {
     params.set('mediaType', mediaType);
   }
 
+  if (folderSlug) params.set('folder',folderSlug);
   const suffix = params.size > 0 ? `?${params.toString()}` : '';
   return requestJson<ImageDetail>(`/api/posts/${id}${suffix}`);
 }
@@ -426,6 +449,14 @@ export function fetchAdminScanProgress() {
   return requestJson<ScanProgress>('/api/admin/scan-progress');
 }
 
+export function acknowledgeScanIssues(results: readonly ScanRunSummary[]) {
+  return requestJson<{ ok: boolean }>('/api/admin/scan-issues/acknowledge', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ results: results.map(({ id, started_at, finished_at }) => ({ id, started_at, finished_at })) })
+  });
+}
+
 export function fetchAuthStatus() {
   return requestJson<AuthStatus>('/api/auth/status');
 }
@@ -499,9 +530,26 @@ export function updateViewerAccess(mode: ViewerAccessMode, viewerPassword?: stri
   });
 }
 
-export function triggerManualScan() {
+export interface ManualScanOptions {
+  repairDerivatives: boolean;
+}
+
+export function controlScanOperation(id: string, action: ScanControl) {
+  return requestJson<{ ok: boolean; operation: ScanOperationStatus }>(
+    '/api/admin/scan-operations/' + encodeURIComponent(id) + '/' + action,
+    { method: 'POST' }
+  );
+}
+
+export function triggerManualScan(options?: ManualScanOptions) {
   return requestJson<ManualScanResult>('/api/admin/rescan', {
-    method: 'POST'
+    method: 'POST',
+    ...(options
+      ? {
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(options)
+        }
+      : {})
   });
 }
 
@@ -570,6 +618,20 @@ export function updateNestedFolderTitleFormat(titleFormat: NestedFolderTitleForm
     method: 'PUT',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ titleFormat })
+  });
+}
+
+const heicImportSettingPath = '/api/admin/settings/heic-import';
+
+export function fetchHeicImportSetting() {
+  return requestJson<HeicImportSetting>(heicImportSettingPath);
+}
+
+export function updateHeicImportSetting(enabled: boolean) {
+  return requestJson<HeicImportSetting>(heicImportSettingPath, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ enabled })
   });
 }
 

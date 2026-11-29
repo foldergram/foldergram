@@ -5,14 +5,19 @@ description: The indexing model, storage layout, scan lifecycle, and feed logic 
 
 # How It Works
 
+This page explains how Foldergram turns folders into albums and posts, what a
+scan changes, and how media is prepared for viewing. For setup instructions,
+start with [Quick Start](./quick-start.md).
+
 ## Architecture at a glance
 
-Foldergram has two deliberate layers:
+For local galleries, indexing and browsing have separate roles:
 
-1. A scanner/indexer that walks the gallery tree, updates SQLite, and generates derivatives.
-2. A runtime API and SPA that read indexed data from SQLite and serve static derivative assets.
+1. A scan discovers media, updates the SQLite index, and prepares thumbnails and any required previews.
+2. The app reads that saved index while you browse. Media requests serve cached files or originals, or prepare missing previews and video segments when needed.
 
-That separation is the core performance decision in the project.
+Opening a feed or folder does not run a new discovery scan. After changing
+files on disk, run a scan to update the saved index.
 
 ## Source discovery model
 
@@ -21,6 +26,7 @@ Foldergram recursively walks `GALLERY_ROOT` and applies these rules:
 - Hidden paths are skipped.
 - Managed storage paths under the gallery root are skipped.
 - Folder exclusions from `GALLERY_EXCLUDED_FOLDERS` and saved `General Settings` rules are skipped.
+- A regular `.nofoldergram` file below the root prunes its containing folder and all descendants.
 - Any non-hidden folder that directly contains supported media becomes an indexed album.
 - Files directly in `GALLERY_ROOT` are ignored.
 - Nested folders are treated separately from their parent folders.
@@ -60,6 +66,34 @@ discovery work. Changing the saved runtime rules updates `app_settings`
 immediately, but a follow-up scan from `Settings -> Scan & Library` is still
 required so already-indexed matches can be soft-removed from the library.
 
+### Excluding a subtree with `.nofoldergram`
+
+Place an empty file named exactly `.nofoldergram` inside any folder below
+`GALLERY_ROOT` to exclude that folder and its complete subtree. Foldergram checks
+only the presence of a regular file; its contents are never read. A directory or
+symlink with that name does not act as a marker, and a marker directly inside
+`GALLERY_ROOT` is ignored.
+
+The marker works alongside environment and Settings exclusion rules. It applies
+to ordinary folders and reserved media: a marker in `AppFolder/stories` excludes
+all of that folder's story data, while a marker in one story capsule excludes
+only that capsule and its descendants. Likewise, a marker in
+`AppFolder/carousels` excludes all carousel posts there, while a marker in one
+post directory excludes only that post. Marking the owner folder excludes its
+direct media and all stories, carousels, and nested folders beneath it.
+
+On the next full scan, already-indexed excluded media is soft-deleted. Removing
+the marker and scanning again reactivates matching records with their existing
+identity and sort order. Originals remain untouched, and generated derivatives
+follow the existing retention and cleanup behavior.
+
+When enabled with `GALLERY_WATCH_ENABLED=true`, the development watcher requests
+one debounced full scan when markers are added
+or removed, including atomic replacements that change whether the marker is a
+regular file. Changing its contents or replacing a regular marker with another
+regular file does not request a scan. Docker and other production deployments
+require a manual scan from `Settings -> Scan & Library` after changing markers.
+
 ## Storage layout
 
 By default the app uses:
@@ -71,6 +105,7 @@ data/
     gallery.sqlite
   thumbnails/    # asset-key-sharded thumbnail derivatives
   previews/      # asset-key-sharded preview derivatives
+  hls-cache/     # temporary video segments
   scan-errors/   # created on demand for full scan error reports
 ```
 
@@ -148,6 +183,10 @@ Interrupted permanent deletions are recovered automatically at server startup
 and before another permanent deletion. If the database still contains the post,
 Foldergram restores its quarantined files. If the database transaction already
 committed, Foldergram keeps the post deleted and retries quarantine cleanup.
+If an individual journal cannot be recovered safely, Foldergram leaves its
+quarantined files and journal untouched, logs the failure, and continues starting
+the server. Administrators can review the persistent recovery warning in Settings
+without losing access to the rest of the library.
 Only empty source and derivative directories are pruned. Scans, index rebuilds,
 thumbnail rebuilds, lazy derivative generation, and permanent deletions run one
 at a time so indexing or derivative work cannot race a deletion or remove its
@@ -161,8 +200,9 @@ To avoid unnecessary work, Foldergram records per-folder scan signatures in
 `folder_scan_state`. If a folder signature still matches and metadata coverage is
 complete, the scanner can skip reprocessing every file in that folder.
 
-That shortcut is bypassed when Foldergram needs to repair unchanged derivatives
-or when gallery-root assumptions no longer match.
+That shortcut is bypassed when Foldergram needs to repair unchanged derivatives,
+when a folder has pending one-time AVIF metadata repair, or when gallery-root
+assumptions no longer match.
 
 ## Full scan lifecycle
 
@@ -175,10 +215,62 @@ During a full scan, Foldergram:
 5. Reads or refreshes media metadata.
 6. Reconciles eligible file moves so the same row, likes, and derivative paths can survive path changes.
 7. Marks missing indexed rows as deleted.
-8. Queues derivative work for changed or missing outputs.
+8. Queues missing or changed thumbnails, video posters, and any saved previews the video needs.
 9. Depending on `SCAN_MEDIA_ERROR_MODE`, either records and skips supported-media failures or fails fast on the first one.
 10. Performs deferred stale-derivative cleanup after successful scans.
 11. Writes scan status to `scan_runs` and, when needed, a per-run full scan error report.
+
+In the default `SCAN_MEDIA_ERROR_MODE=skip` mode, a directory read failure below
+the source root is reported while readable sibling folders continue through
+indexing and derivative generation. Foldergram preserves indexed content and
+scan state for the skipped subtree, including its stories and carousels, rather
+than treating unreadable files as removed. A later scan retries those folders.
+The run finishes as `completed_with_errors` when readable media remains; the
+existing confirmation requirement for an unexpectedly empty source still applies.
+A source-root read failure or
+`SCAN_MEDIA_ERROR_MODE=fail` still stops the scan without reconciling removals
+from an incomplete discovery.
+
+Reserved story capsules and carousel post directories are handled independently,
+so one unreadable child does not skip its readable siblings. All observed
+carousel destinations remain available for ownership validation. When directory
+discovery is incomplete, carousel renames and transfers of post history are
+deferred until a later complete scan; existing memberships and history are
+preserved. Readable existing posts can still update their contents. A selected
+carousel folder-mode change remains pending until directory discovery completes.
+
+Library activity shows the latest scan separately from earlier scan issues.
+Acknowledge saves the displayed issues as reviewed in SQLite's existing
+`app_settings` table. These acknowledgements apply to the whole instance across
+server restarts, browsers, devices, and addresses. They do not change scan history,
+and new scan issues still appear. If saving fails, the issue stays visible so the
+acknowledgement can be retried.
+Existing browser dismissals are copied to the database when an admin opens the
+app and those scan issues are loaded.
+
+## Quick scans and derivative repair
+
+`POST /api/admin/rescan` accepts an optional `repairDerivatives` boolean.
+
+- **Scan for changes** (`false`) walks included source folders, reads source
+  stats, computes fingerprints and folder signatures, reconciles removals, and
+  applies changed or new media. It does not queue ordinary unchanged derivative
+  verification.
+- **Scan and repair derivatives** (`true`) also checks thumbnails and previews
+  for unchanged files. To switch existing videos to streaming and remove their
+  previews, use [preview cleanup](./media-processing.md#switch-existing-local-videos-to-streaming).
+
+Both modes still perform pending one-time metadata repairs and derivative-storage
+migration work. Neither mode turns directory traversal into a changed-path-only scan;
+discovery still reads the included gallery tree.
+
+## Scan activity
+
+Open **Library activity** above More in the desktop sidebar or in the mobile bottom navigation. Library shows a compact progress row, and **Settings → Scan & Library** shows detailed progress in the **Scan Library** card. Home shows detailed progress during the first import when the feed is empty.
+
+Use **Pause** to let in-flight scan work settle. Once the scan is paused, **Resume** continues from the same position as long as the server is still running. **Cancel scan** is available in the activity details and keeps completed indexing and derivative work. An ordinary scan repairs unfinished eager derivatives on the next run. Rebuilds, legacy migration, and Immich synchronization do not offer local scan controls.
+
+Automatic scans finish quietly. Administrators can review errors and acknowledge them in activity details. Earlier issues appear separately from the latest result. Matching issues from the same source are grouped for acknowledgement; new occurrences still need review. **Settings → Status** shows the last scan result.
 
 ## Scan progress phases
 
@@ -196,8 +288,10 @@ while more folders are found.
 
 ## Incremental scans and watching
 
-The project includes a chokidar watcher for development. It batches changes with
-a `700ms` debounce window and chooses between:
+Gallery watching is off by default. Development installs can enable the chokidar
+watcher with `GALLERY_WATCH_ENABLED=true`; production does not watch the gallery.
+When enabled after a manual scan or rebuild, it batches changes with a `700ms`
+debounce window and chooses between:
 
 - a full rescan for directory add/remove events
 - an incremental scan for file-level changes
@@ -225,9 +319,40 @@ provide an inline mode switch of its own.
 
 | Mode | Behavior |
 | --- | --- |
-| `recommended` | Builds a seeded queue from indexed videos using freshness, likes, folder-affinity signals from recent navigation, portrait fit, duration fit, and a small deterministic jitter. It also penalizes immediate repeats from the same folder when alternatives exist. |
-| `recent` | Uses newest indexed videos first. |
-| `random` | Uses a deterministic seeded shuffle so the queue stays stable while paging. |
+| `recommended` | Builds a seeded queue from a bounded candidate window using freshness, likes, folder-affinity signals from recent navigation, portrait fit, duration fit, and a small deterministic jitter. It also penalizes immediate repeats from the same folder when alternatives exist. The window combines recent videos, affinity-folder videos, liked videos, and a seeded discovery sample, so a Reels request never materializes the entire video library. |
+| `recent` | Uses newest indexed videos first and pages with a keyset cursor based on `(sort_timestamp, id)`. |
+| `random` | Uses a deterministic seeded SQL ordering so the queue stays stable while paging without loading every visible video into JavaScript. |
+
+Recommended pages describe the bounded session queue in `total` and `hasMore`.
+Changing the seed rotates the discovery sample and starts a new queue, which
+keeps large libraries explorable across sessions without loading every video at
+once.
+
+## Local video streaming
+
+The scanner stores a playback mode for each local video. New videos use the
+configured mode. Updates to the same indexed video and moves the scanner
+recognizes keep that mode. A full index rebuild treats the videos as new
+imports.
+
+For streaming videos, the player first checks whether the browser can play the
+original. If it needs conversion, Foldergram uses FFmpeg to prepare up to 24
+seconds at a time and serve them as HLS. The player loads more sections as
+needed, starts a new section when you seek outside the current one, and can
+retry at lower resolution. Conversion uses H.264 and the first available audio
+track FFmpeg can decode. On browsers that support it, the player uses its
+bundled HLS.js. It can also use native HLS where available.
+
+Home and Reels wait for the active video to settle before starting a
+conversion. Reels can check playback information during this wait. Once the
+current video is playing and an encoder is free, Home and Reels can prepare
+the first three seconds of the next video. Playback and seeks take priority.
+In Reels, the cover stays visible until the first frame appears. A loading
+spinner appears only if playback takes a little longer to start. When you
+leave a video, Foldergram can stop unused conversion work and keep a finished
+opening in the temporary cache.
+
+See the [streaming API](./api.md#local-streaming-playback) for playback and cache behavior.
 
 ## Moments and highlights
 
@@ -320,8 +445,9 @@ Once data is indexed:
 - feed pages read from SQLite
 - likes read from SQLite
 - moments, highlights, and folder stories read from SQLite
-- thumbnails and previews are served as static files
-- originals are served by image ID only
+- thumbnails and saved previews are served as files
+- streaming videos use a compatible original or temporary HLS segments
+- originals are served by image ID
 
 ## Posts and carousel discovery
 

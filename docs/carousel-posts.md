@@ -48,6 +48,33 @@ Items use a case-insensitive natural filename sort, so `2-photo.jpg` sorts befor
 
 Renaming files can reorder a post after the next scan without replacing its caption, likes, or saved state. If more than 20 supported files exist, Foldergram uses the first 20 after sorting and reports a warning.
 
+## Item ordering
+
+Each child folder under `carousels/` is a separate post with its own ordered
+slides. Files from different child folders are never mixed into one sequence.
+In the example above, `Coast` and `City Night` are two posts; filename prefixes
+control the slide order within each one.
+
+The order of those posts in the app is separate from their slide order:
+
+- **Inside a carousel:** files follow the [filename ordering](#filename-ordering) described above. The first file is the post cover.
+- **In an album:** posts follow **Newest First** or **Oldest First**, set in **Settings → General Settings**, using their saved post dates.
+- **In Home:** the selected **Recent**, **Rediscover**, or **Random** feed mode controls how posts are presented.
+
+Prefixing carousel folder names with `01-` or `02-` does not set their order in
+the album or feed. Use prefixes on the files inside a carousel to arrange its
+slides, then run **Scan for changes** to apply the new order.
+
+## Renaming and moving carousel posts
+
+You can rename a carousel child folder and add, remove, or replace slides before running a full scan. Foldergram preserves the post ID, caption, likes, saved state, collection membership, and sort date when surviving indexed slides identify one existing post, remain together in one destination, and its old directory is gone. Safe slide matching requires unchanged file size and modification time. If every slide is replaced or no slide can be matched safely, post identity may not be preserved.
+
+If surviving slides from one indexed post are split between carousel directories, the scan stops with an ambiguity error and preserves the existing post memberships. Keep those slides together in one carousel directory and run **Scan for changes** again. Permission and I/O failures also stop the scan rather than treating an inaccessible carousel directory as missing; restore access and retry.
+
+Use a directory name that has not been indexed when renaming a carousel. Foldergram does not merge two indexed post histories. When a destination's media or slide membership changes and file size and modification time match slides from another indexed post whose old files are missing, the scan reports a conflict before replacing destination image records, including when filenames overlap. If a conflict is reported, move the renamed carousel to a directory name that has not been indexed, then scan again; post identity can be preserved only when surviving slides can be matched safely to one existing post.
+
+A replacement that has exactly the same paths, sizes, and modification times as the indexed destination cannot be distinguished from an unchanged destination. Detection is also limited when all incoming files have been modified and no longer match the source index.
+
 ## Covers and avatars
 
 The carousel cover and App Folder cover are separate:
@@ -65,20 +92,27 @@ A carousel has one editable caption. Without a custom caption, the display-safe 
 
 In the viewer, Download original, Open original, dimensions, file size, format, EXIF details, and Set as folder cover follow the active item. Deleting a carousel permanently removes all included originals and generated derivatives.
 
-## Item ordering
+Carousel photos and videos fit within the same viewer layout as single posts. Wide and tall slides keep their proportions, with black space where needed, and switching slides does not resize the viewer. Feed cards use the first slide's aspect ratio.
 
-Carousel slides are sorted deterministically using natural numeric filename comparison. Numbers embedded in filenames sort numerically (e.g. `slide1.jpg`, `slide2.jpg`, `slide10.jpg`). Case variants and Unicode accents use canonical Unicode NFKD normalization and deterministic code-point tie breaking, ensuring the identical slide sequence across discovery runs and platforms.
+## Search behavior
 
-## Search behavior and deduplication
-
-When searching for media in the feed, queries match against filenames, captions, and folder paths across all carousel slides.
-If multiple slides in a carousel match the search query, the carousel appears exactly once in search results, ranked by the highest-scoring matching slide. The first position (representative slide) is displayed as the cover card, and pagination remains stable without duplicate posts across page boundaries.
+Search matches filenames, captions, and folder paths across all items in a
+carousel. The post appears once even when several items match, and its first
+item remains the cover shown in results.
 
 ## Reels and mixed videos
 
-Videos play inside the carousel using the integrated video player with interactive timeline scrubbing, play/pause controls, mute toggling, and optional HD source switching. In the post viewer, the active video starts automatically. When a browser blocks audible autoplay, Foldergram retries muted and updates the shared video mute preference so playback can begin without another click. The HD button appears only when the original video is larger than the generated preview and uses a browser-supported direct playback format (`playbackStrategy: 'original'`). Toggling HD switches resolution without resetting current playback time or playing state.
+Videos play inside the carousel with the same play, mute, and seek controls as
+other videos. In the post viewer, the active video slide starts automatically
+when the browser allows it. If the browser blocks autoplay with sound, press
+Play. The video uses your saved sound setting.
 
-Swiping or navigating through slides isolates video controls so that dragging the time slider or tapping player buttons does not trigger slide changes, and unmounting or switching slides pauses background playback cleanly.
+Carousel videos follow the same playback rules as the rest of the library.
+When the player offers **HD**, you can switch sources and keep your place.
+See [video playback](./features.md#video-playback).
+
+You can use the video controls without changing slides. Switching to another
+item pauses the previous video.
 
 Videos inside multi-item carousels do not appear in Reels or contribute to Reels counts. A child folder with exactly one video becomes a normal single-video post, so that fallback post may appear in Reels.
 
@@ -112,7 +146,7 @@ When an existing index contains a `carousels` path segment, Settings presents a 
 - **Use Carousel Posts** enables the reserved structure.
 - **Keep Normal Folders** preserves legacy folder discovery.
 
-Saving either choice stores the selected folder mode and resolves the migration decision. Settings keeps an update reminder visible until a successful full scan applies that mode to the index. Run **Scan Library** from **Settings → Scan & Library** to update folders and posts. If the gallery location requires a new index, use **Rebuild Library Index** instead. The same follow-up applies whenever you change **Treat carousels folders as normal app folders**.
+Saving either choice stores the selected folder mode and resolves the migration decision. Settings keeps an update reminder visible until a successful full scan applies that mode to the index. Run **Scan for changes** from **Settings → Scan & Library** to update folders and posts. If the gallery location requires a new index, use **Rebuild Library Index** instead. The same follow-up applies whenever you change **Treat carousels folders as normal app folders**.
 
 ## Scanning and media processing
 
@@ -123,7 +157,7 @@ Structural problems complete the scan with warnings instead of reporting a proce
 ## Troubleshooting
 
 - **App Folder is missing:** ensure `carousels` has an immediate child containing at least one supported direct media file, then scan.
-- **Carousels appear as ordinary folders:** turn off **Treat carousels folders as normal app folders**, save, then run **Scan Library**.
+- **Carousels appear as ordinary folders:** turn off **Treat carousels folders as normal app folders**, save, then run **Scan for changes**.
 - **Direct media is ignored:** move it from `AppFolder/carousels` into `AppFolder/carousels/Post name`.
 - **Order is unexpected:** use filename prefixes and rescan; dates and discovery order do not control item order.
 - **Only 20 items appear:** this is the per-post limit; split the remaining files into another child folder.
@@ -131,5 +165,6 @@ Structural problems complete the scan with warnings instead of reporting a proce
 - **An emptied carousel disappears:** removing every supported item soft-deletes that post on the next scan; restoring items reactivates the same indexed post when its media identities can be reconciled.
 - **A video is absent from Reels:** videos in a multi-item carousel are intentionally excluded.
 - **Caption fallback is unexpected:** edit the shared caption or rename the carousel child and rescan.
+- **A scan failed with `UNIQUE constraint failed: post_items.image_id` after a rename:** update Foldergram and run **Scan for changes** again. Recovery without rebuilding requires surviving slides from one indexed post to remain together in one destination, with no competing indexed post at that path. If the scan reports split destinations or an existing-post conflict, follow [Renaming and moving carousel posts](#renaming-and-moving-carousel-posts) before retrying.
 - **Cover is unexpected:** position 1 controls the post cover; manual or direct `cover.*` rules control the App Folder avatar.
-- **Folder mode has not taken effect:** follow the pending update message in **Settings → Scan & Library**. Run **Scan Library**, or use **Rebuild Library Index** when Settings reports that a rebuild is required.
+- **Folder mode has not taken effect:** follow the pending update message in **Settings → Scan & Library**. Run **Scan for changes**, or use **Rebuild Library Index** when Settings reports that a rebuild is required.

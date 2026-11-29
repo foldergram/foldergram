@@ -1,4 +1,180 @@
 {
+  "streamingVideo": {
+    "loading": "Preparing video…",
+    "unavailable": "This video could not be played.",
+    "retry": "Retry playback",
+    "maintenance": {
+      "title": "Video playback",
+      "streaming": "Streaming",
+      "previews": "Saved previews",
+      "result": "Video maintenance result",
+      "checking": "Checking local videos…",
+      "checkFailed": "Couldn't check video maintenance.",
+      "working": "Video maintenance is in progress.",
+      "needsAttention": "A video maintenance job needs attention.",
+      "skipped": "The last operation skipped some videos.",
+      "videosPending": "Some local videos are still set to streaming.",
+      "noVideosPending": "No videos left to switch to saved previews.",
+      "cleanupPending": "Videos or saved previews are available to assess.",
+      "noCleanupPending": "All indexed local videos use streaming.",
+      "checkRemaining": "Check for remaining previews",
+      "closeCheck": "Close"
+    },
+    "reclamation": {
+      "recoveryTitle": "Video preview cleanup recovery",
+      "action": "Switch to streaming and remove video previews",
+      "description": "Free storage by removing generated video copies.",
+      "preserved": "Foldergram keeps originals, photos, thumbnails, library organization, and Immich data.",
+      "playbackNote": "Some videos may take longer to start or seek while conversion runs. Future imports still follow VIDEO_DELIVERY_MODE.",
+      "confirmTitle": "Switch to streaming?",
+      "confirmAction": "Remove previews",
+      "confirmPending": "Starting cleanup…",
+      "videosToSwitch": "Videos to switch",
+      "previewsToRemove": "Previews to remove",
+      "estimatedSavings": "Estimated savings",
+      "source": "Local source",
+      "allSources": "All local sources",
+      "assess": "Assess previews",
+      "scope": "Sources: {names}",
+      "noEligibleVideos": "No eligible videos or previews found for these sources.",
+      "spaceFreed": "{bytes} freed",
+      "completedChanges": "{files} previews removed · {videos} videos switched to streaming",
+      "dismissResult": "Dismiss cleanup result",
+      "estimate": "Checked {checked} videos. {videos} would switch to streaming. {files} previews could free {bytes}.",
+      "result": "Switched {videos} videos. Removed {files} previews and freed {bytes}.",
+      "cancel": "Cancel operation",
+      "resume": "Resume or retry",
+      "status": {
+        "assessing": "Assessing previews…",
+        "ready": "Assessment ready",
+        "running": "Switching videos and removing previews…",
+        "complete": "Operation complete",
+        "cancelled": "Operation cancelled",
+        "interrupted": "Operation interrupted"
+      },
+      "reason": {
+        "originalUnavailable": "Original unavailable or changed",
+        "unsupported": "Conversion unsupported",
+        "sharedPreview": "Preview shared by another item",
+        "unsafePreview": "Unsafe preview path",
+        "unreadablePreview": "Preview unreadable",
+        "inUse": "Preview in use",
+        "busy": "Library maintenance busy",
+        "removalFailed": "Preview removal failed",
+        "changed": "Video changed since assessment"
+      }
+    },
+    "generation": {
+      "title": "Switch existing videos to saved previews",
+      "description": "New videos use saved previews when needed. {count} existing video is still set to streaming. | New videos use saved previews when needed. {count} existing videos are still set to streaming.",
+      "assess": "Check videos",
+      "previewsToGenerate": "Previews to generate",
+      "confirmTitle": "Switch to saved previews?",
+      "confirmAction": "Generate previews and switch",
+      "confirmNote": "Creating previews takes time and disk space. Videos that need a preview keep streaming until it’s ready.",
+      "noEligibleVideos": "No videos can be switched for these sources.",
+      "assessing": "Checking videos…",
+      "running": "Generating previews and switching videos…",
+      "estimate": "Checked {checked} videos. {videos} would switch and {files} need a preview.",
+      "result": "{videos} videos switched to saved previews · {files} previews generated",
+      "dismissResult": "Dismiss preview generation result",
+      "failed": "Preview generation failed"
+    }
+  },
+  "displayPreferences": {
+    "appearance": {
+      "label": "Appearance",
+      "description": "Choose a theme for this browser. App default follows the theme set in Settings.",
+      "appDefault": "App default"
+    },
+    "done": "Done",
+    "title": "Display preferences",
+    "description": "Changes apply immediately and are saved in this browser.",
+    "suggestedFolders": {
+      "label": "Show suggested folders on desktop",
+      "description": "Show suggested folders beside Home on wider screens. Turning this off gives the feed more room."
+    },
+    "fitTallMedia": {
+      "label": "Fit tall media to screen",
+      "description": "Shrink only media taller than the desktop window. Works with or without suggested folders."
+    },
+    "saved": "Saved in this browser.",
+    "sessionOnly": "Some preferences could not be saved in this browser. Unsaved changes apply only for this session."
+  },
+  "appearance": {
+  "title": "Appearance",
+    "description": "Set the default theme and accent color for this instance.",
+    "theme": "Default appearance",
+    "instanceDefault": "Instance default",
+  "system": "System",
+  "light": "Light",
+  "dark": "Dark",
+  "accent": "Accent color",
+  "accentHelp": "Used for buttons, links, and highlights across this instance.",
+  "blue": "Blue",
+  "purple": "Purple",
+  "green": "Green",
+  "orange": "Orange",
+  "rose": "Rose",
+  "save": "Save appearance",
+  "saving": "Saving…",
+  "saved": "Appearance saved.",
+  "saveError": "Could not save appearance. Please try again.",
+  "demoReadOnly": "Appearance settings are read-only in the public demo. Use More → Display preferences to change your browser theme."
+},
+  "sources": {
+    "title": "Sources",
+    "description": "Manage the local folders and Immich libraries shown in Foldergram.",
+    "connect": "Connect a source",
+    "connectImmich": "Connect Immich",
+    "immichImageQuality": {
+      "label": "Home feed image quality",
+      "standard": "Standard (default)",
+      "high": "High Quality",
+      "description": "High Quality loads previews for still photos in Home, falling back to thumbnails when needed. Previews use more bandwidth and cache space."
+    },
+    "syncNow": "Sync now",
+    "edit": "Edit",
+    "local": {
+      "add": "Add local folder",
+      "type": "Local folder",
+      "name": "Name",
+      "path": "Server folder path",
+      "pathHelp": "Enter the absolute path to a folder on the Foldergram server. In Docker, use the path inside the container.",
+      "discoveryHelp": "Foldergram indexes media in subfolders. Media files directly inside the selected folder are skipped.",
+      "readOnly": "Read-only originals",
+      "readOnlyHelp": "Keep Foldergram from permanently deleting original files. You can still organize content and move posts to Trash.",
+      "pathValid": "Path is readable.",
+      "sampled": "Checked the first 1,000 entries.",
+      "ignored": "Root-level media files found and skipped: {count}.",
+      "validate": "Validate path",
+      "save": "Save changes",
+      "saveSync": "Save & Sync",
+      "queued": "Sync queued.",
+      "saved": "Changes saved.",
+      "disabled": "Disabled",
+      "syncing": "Syncing",
+      "review": "Review empty location",
+      "unavailable": "Unavailable",
+      "ready": "Connected",
+      "error": "Needs attention",
+      "pending": "Not synced yet",
+      "counts": "{assets} photos and videos · {folders} folders",
+      "progress": "Syncing… {progress}%",
+      "noMedia": "No media found. Put photos or videos in a subfolder and sync again.",
+      "confirmEmpty": "Confirm empty location",
+      "changeTitle": "Update local source",
+      "emptyMessage": "Confirm this location was intentionally emptied? Sync will remove the missing items from the index.",
+      "disableMessage": "Disable this source? Its items and shares are hidden until you enable it again. Saved items and cached media are retained.",
+      "removeMessage": "Remove this source? Foldergram will remove its index, cached derivatives, likes, collection memberships and shares. Your original files will stay on disk.",
+      "unavailableTitle": "Local source unavailable",
+      "unavailableMessage": "Check the drive or mount. Previously generated thumbnails and previews remain available."
+    },
+    "unavailableTitle": "Immich is unavailable",
+    "unavailableMessage": "Unable to connect to your Immich server. Check that it’s running, then try again.",
+    "reconnecting": "Reconnecting automatically",
+    "checking": "Checking…"
+  },
   "common": {
     "cancel": "Cancel",
     "close": "Close",
@@ -21,7 +197,12 @@
       "itemCountOther": "{count} items",
       "latestDate": "Latest {date}",
       "noRecentActivity": "No recent activity"
-    }
+    },
+    "libraryUnavailableTitle": "Library storage unavailable",
+    "libraryUnavailableReason": "Configured library storage is unavailable.",
+    "loadingContinues": "Loading continues automatically when you reach the end.",
+    "deleting": "Deleting...",
+    "loadingLabel": "Loading {label}…"
   },
   "app": {
     "authLoading": {
@@ -68,9 +249,6 @@
     "trash": "Trash",
     "settings": "Settings",
     "unlockAdmin": "Unlock admin",
-    "switchAppearance": "Switch appearance",
-    "switchToDarkMode": "Switch to dark mode",
-    "switchToLightMode": "Switch to light mode",
     "signOut": "Sign out",
     "returnToPublicView": "Return to public view",
     "foldersSpotlight": "Folders Spotlight",
@@ -91,6 +269,10 @@
       "general": {
         "label": "General Settings",
         "description": "Stories mode, excluded folders, and feed defaults"
+      },
+      "sources": {
+        "label": "Sources",
+        "description": "Set up and manage local folders & Immich Integration."
       },
       "places": {
         "label": "Places",
@@ -186,7 +368,8 @@
         "options": {
           "en": "English",
           "es": "Spanish",
-          "zh": "Chinese"
+          "zh": "Chinese",
+          "de": "German"
         }
       },
       "homeFeed": {
@@ -273,9 +456,9 @@
         "disabledDescription": "Reserved carousel mode is enabled. Each direct child of AppFolder/carousels becomes one post."
       },
       "allowDownloads": {
-        "label": "Allow downloading original files",
+        "label": "Show download buttons",
         "toggleLabel": "Toggle download buttons",
-        "description": "When disabled, the download buttons are hidden so viewers cannot download the original images or videos. Useful for public or shared galleries where you want browsing without copying the media."
+        "description": "Show buttons for downloading original images and videos. Hiding these buttons does not block access to original files or prevent copying media."
       },
       "excludedFolders": {
         "label": "Excluded source folders",
@@ -327,6 +510,7 @@
         "reelsSaved": "Reels now opens with {label}.",
         "folderOrderSaved": "App folders now open with {label}.",
         "nestedFolderTitleSaved": "Nested app folders now use {label}.",
+        "allowDownloadsSaved": "Download button visibility was saved.",
         "parts": {
           "appLanguage": "app language",
           "excludedFolders": "excluded folders",
@@ -342,23 +526,36 @@
       "errors": {
         "validateExcludedFolders": "Unable to validate the excluded folder rules.",
         "update": "Unable to update the general settings.",
-        "partialUpdate": "Some settings were saved ({parts}), but the update did not finish: {message}"
+        "partialUpdate": "Some settings were saved ({parts}), but the update did not finish: {message}",
+        "excludedFoldersEmpty": "Excluded folder rules cannot be empty."
       }
     },
     "library": {
       "legacyMigration": {
         "title": "Legacy derivative migration pending",
-        "messageOne": "{count} indexed media record still uses the old mirrored thumbnail and preview paths. Run Scan Library to move it into asset-key storage.",
-        "messageOther": "{count} indexed media records still use the old mirrored thumbnail and preview paths. Run Scan Library to move them into asset-key storage."
+        "messageOne": "{count} indexed media record still uses the old mirrored thumbnail and preview paths. Run a scan to move it into asset-key storage.",
+        "messageOther": "{count} indexed media records still use the old mirrored thumbnail and preview paths. Run a scan to move them into asset-key storage."
       },
       "carouselReconciliation": {
         "title": "Carousel folder update pending",
-        "scanDescription": "The saved Carousel folder mode has not been applied to the index. Run Scan Library to update folders and posts.",
+        "scanDescription": "The saved Carousel folder mode has not been applied to the index. Run a scan to update folders and posts.",
         "rebuildDescription": "The saved Carousel folder mode has not been applied to the index. Rebuild Library Index below to apply it to the current gallery location."
+      },
+      "heicImport": {
+        "label": "Import HEIC/HEIF photos",
+        "experimental": "Experimental",
+        "description": "Include supported HEIC/HEIF photos from local sources. Run a scan after enabling.",
+        "managed": "Managed by environment.",
+        "loading": "Loading HEIC import settings…",
+        "saving": "Saving HEIC import settings…",
+        "saved": "HEIC import setting saved.",
+        "busy": "Wait for the current scan or rebuild to finish.",
+        "loadError": "Could not load the HEIC import setting.",
+        "saveError": "Could not save the HEIC import setting."
       },
       "scanCard": {
         "title": "Scan Library",
-        "description": "Run a scan after adding folders or when you want to refresh indexed media."
+        "description": "Scan for additions, updates, and removals. Choose derivative repair to also check generated media for unchanged files."
       },
       "statusLabel": {
         "storageUnavailable": "Storage unavailable",
@@ -368,16 +565,19 @@
       },
       "scanButton": {
         "active": "Scanning library...",
-        "idle": "Run Scan Library"
+        "changes": "Scan for changes",
+        "repair": "Scan and repair derivatives"
       },
       "scanActionNote": {
         "loading": "Loading current library status...",
         "rebuildRequired": "Rebuild the library index first because the gallery location changed.",
-        "otherTaskActive": "Another library task is running. Live progress appears in the sticky status bar.",
-        "progress": "Live progress appears in the sticky status bar.",
-        "legacyMigration": "Run Scan Library to move legacy mirrored thumbnails and previews into the asset-key storage layout.",
-        "carouselReconciliation": "Run Scan Library to apply the saved Carousel folder mode to indexed folders and posts.",
-        "idle": "Scans check for added, updated, or missing media."
+        "otherTaskActive": "Another library task is running. Live progress appears in the Scan Library card.",
+        "progress": "Live progress appears in the Scan Library card.",
+        "progressChanges": "Scanning for gallery changes. Live progress appears in the Scan Library card.",
+        "progressRepair": "Scanning for changes and repairing derivatives. Live progress appears in the Scan Library card.",
+        "legacyMigration": "Run a scan to move legacy mirrored thumbnails and previews into the asset-key storage layout.",
+        "carouselReconciliation": "Run a scan to apply the saved Carousel folder mode to indexed folders and posts.",
+        "idle": "Both actions discover gallery changes. Repair also checks generated media for unchanged files."
       },
       "thumbnailCard": {
         "title": "Regenerate Thumbnails",
@@ -390,7 +590,7 @@
       "thumbnailActionNote": {
         "loading": "Loading current library status...",
         "rebuildRequired": "Unavailable until the library index is rebuilt for the new gallery location.",
-        "progress": "Live progress appears in the sticky status bar.",
+        "progress": "Live progress appears in the Scan Library card.",
         "rebuildActive": "Wait for the full rebuild to finish first.",
         "scanActive": "Wait for the current scan to finish first.",
         "legacyMigration": "This keeps the current thumbnail paths and does not migrate legacy mirrored derivatives. Run Scan Library instead to move them into asset-key storage.",
@@ -410,11 +610,12 @@
       },
       "rebuildActionNote": {
         "loading": "Loading current library status...",
-        "progress": "Live progress appears in the sticky status bar.",
+        "progress": "Live progress appears in the Scan Library card.",
         "thumbnailActive": "Wait for thumbnail regeneration to finish first.",
         "scanActive": "Wait for the current scan to finish first.",
         "rebuildRequired": "Recommended because the gallery location changed.",
-        "idle": "Use this to reset the index and reuse matching derivatives from the previous library index."
+        "idle": "Use this to reset the index and reuse matching derivatives from the previous library index.",
+        "legacyMigration": "This keeps the current thumbnail paths and does not migrate legacy mirrored derivatives. Run a scan instead to move them into asset-key storage."
       },
       "dialogs": {
         "rebuildTitle": "Rebuild the current library index?",
@@ -433,6 +634,12 @@
       }
     },
     "notices": {
+      "deletionRecovery": {
+        "eyebrow": "Deletion Recovery Warning",
+        "title": "{count} permanent deletion needs attention",
+        "description": "Foldergram could not safely finish or roll back the operation. The quarantined files and journal were left untouched. The server and library remain available.",
+        "postLabel": "Post {postId}"
+      },
       "scanWarning": {
         "eyebrow": "Scan Warning",
         "title": "Scan completed with {count} structural warning",
@@ -621,6 +828,40 @@
       "openFolder": "Open",
       "openSourceText": "Foldergram is open source.",
       "viewOnGitHub": "View on GitHub"
+    },
+    "rebuildNotice": {
+      "title": "Library location changed",
+      "description": "The current index may still contain folders and cached media from a previous gallery location. Review the rebuild steps to reset the index, reuse any matching thumbnails and previews, and generate only the missing derivatives for the current library.",
+      "review": "Review Rebuild",
+      "adminRequired": "An admin session needs to rebuild the library."
+    },
+    "initialScan": {
+      "eyebrow": "Startup scan in progress",
+      "title": "Indexing your library",
+      "preparing": "Preparing scan status..."
+    },
+    "feed": {
+      "loadErrorTitle": "Could not load feed",
+      "emptyTitle": "No posts indexed yet",
+      "emptyDescription": "Add folders under the gallery root and the feed will populate after the next scan.",
+      "retryStory": "Retry Story",
+      "indexedSummary": "{posts} posts, {videos} videos across {folders} folders"
+    },
+    "setup": {
+      "eyebrowGalleryRoot": "Gallery Root",
+      "eyebrowGetStarted": "Get Started",
+      "titleIgnored": "Files in the gallery root are being ignored",
+      "titleEmpty": "No folders found yet",
+      "descriptionIgnoredOne": "{count} supported file is being ignored in the gallery root. Move it into a folder inside your gallery root, such as example-album, to create App Folders. Files placed directly in the gallery root are ignored.",
+      "descriptionIgnoredOther": "{count} supported files are being ignored in the gallery root. Move them into a folder inside your gallery root, such as example-album, to create App Folders. Files placed directly in the gallery root are ignored.",
+      "descriptionEmpty": "Create a folder inside your gallery root, such as example-album, and place photos or videos in it to create your first App Folder. Files placed directly in the gallery root are ignored.",
+      "scanning": "Scanning library...",
+      "runScan": "Run Scan Library",
+      "noteRebuild": "Rebuild the library index first because the gallery location changed.",
+      "noteAdmin": "An admin session needs to run the next scan before new folders or moved media will appear here.",
+      "noteScanning": "Scanning the gallery now and refreshing the Home feed when it finishes.",
+      "noteIdle": "Run a scan after adding folders or moving files so the library can index them.",
+      "scanError": "Unable to start a library scan."
     }
   },
   "likes": {
@@ -806,6 +1047,17 @@
       "posts": "Posts",
       "reels": "Reels",
       "sections": "Folder sections"
+    },
+    "view": {
+      "rebuilding": "Rebuilding the library index. Folder content will return as soon as this scan reaches it.",
+      "loadErrorTitle": "Could not load folder",
+      "retryStories": "Retry Stories",
+      "emptyReelsTitle": "No reels in this folder",
+      "emptyPostsTitle": "No posts in this folder",
+      "emptyReelsDescription": "Drop supported videos into this folder and rescan to see them in the reels tab.",
+      "emptyPostsDescription": "Drop supported photos or videos into this folder and rescan to see them here.",
+      "noDirectPostsTitle": "No direct posts in this app folder",
+      "noDirectPostsDescription": "This source folder no longer has direct photos or videos. Browse the library to continue."
     }
   },
   "share": {
@@ -823,7 +1075,10 @@
     "errorTitle": "Could not open folder share",
     "errorDescription": "Unable to load this folder share.",
     "backToFolder": "Back to shared folder",
-    "postErrorTitle": "Could not load shared post"
+    "postErrorTitle": "Could not load shared post",
+    "emptyTitle": "No posts in this shared folder",
+    "emptyDescription": "This folder share is valid, but there are no visible posts right now.",
+    "fallbackTitle": "Shared folder"
   },
   "reels": {
     "view": {
@@ -835,7 +1090,9 @@
       "emptyDescription": "Add indexed videos to your library and they will show up here after the next scan.",
       "navigationAria": "Reel navigation",
       "previous": "Previous reel",
-      "next": "Next reel"
+      "next": "Next reel",
+      "feedAria": "Reels feed",
+      "loadingMore": "Loading more reels..."
     },
     "rail": {
       "hideDetails": "Hide reel details",
@@ -914,7 +1171,8 @@
       "setAsCover": "Set as folder cover",
       "downloadOriginalFile": "Download original file",
       "openOriginalFile": "Open original file",
-      "deletePost": "Delete post"
+      "deletePost": "Delete post",
+      "setCoverError": "Failed to set cover"
     },
     "feedCard": {
       "openStories": "Open {name} stories",
@@ -932,6 +1190,11 @@
         "deleteOriginalDescription": "Keep this unchecked to move the post to Trash while keeping the source file on disk.",
         "deleteOriginalWarning": "This will permanently delete the original file, thumbnail, and preview from disk. This action cannot be undone."
       }
+    },
+    "view": {
+      "loadErrorTitle": "Could not load post",
+      "loading": "Loading post...",
+      "deleteError": "Unable to delete post"
     }
   },
   "collections": {
@@ -1175,6 +1438,137 @@
     "emptyTitle": "Nothing to explore yet",
     "emptyDescription": "Index a few folders and this page will start surfacing posts here.",
     "folderPostsOne": "{count} post",
-    "folderPostsOther": "{count} posts"
+    "folderPostsOther": "{count} posts",
+    "gridAria": "Explore posts"
+  },
+  "media": {
+    "seekVideo": "Seek video",
+    "enableSound": "Enable sound",
+    "muteSound": "Mute sound",
+    "resumePlayback": "Resume playback",
+    "pausePlayback": "Pause playback",
+    "closeViewer": "Close viewer"
+  },
+  "scanActivity": {
+    "state": {
+      "queued": "Scan queued",
+      "pausing": "Pausing scan…",
+      "paused": "Scan paused",
+      "cancelling": "Cancelling scan…"
+    },
+    "controls": {
+      "pause": "Pause",
+      "resume": "Resume",
+      "cancel": "Cancel scan",
+      "keepsWork": "Completed work will be kept.",
+      "error": "The scan changed or the request could not be sent. Check the current status and try again.",
+      "unavailable": "Pause and cancellation are unavailable during this stage."
+    },
+    "title": "Library activity",
+    "showDetails": "Show library activity",
+    "runningDetails": "Library scan in progress. Show details",
+    "syncDetails": "Source synchronization in progress. Show details",
+    "attentionDetails": "Library scan needs attention. Show details",
+    "unavailableDetails": "Scan status unavailable. Show details",
+    "unavailable": "Status unavailable",
+    "synchronizing": "Synchronizing sources",
+    "openSettings": "Open Settings",
+    "openSources": "Open Sources",
+    "openLibrary": "Open Library",
+    "openIssue": "View scan result in Status",
+    "openStatus": "View last scan in Status",
+    "acknowledge": "Acknowledge",
+    "acknowledgeError": "Could not save the acknowledgement. Please try again.",
+    "acknowledgeResults": "Acknowledge {count} results",
+    "earlierIssue": "Earlier scan needs attention",
+    "similarResults": "{count} scans reported this issue.",
+    "details": "Details",
+    "completed": "Scan completed.",
+    "completedWithErrors": "Scan completed with errors.",
+    "failed": "Scan could not finish.",
+    "cancelled": "Scan cancelled. Completed work has been kept."
+  },
+  "scanProgress": {
+    "titles": {
+      "rebuild": "Rebuilding library",
+      "thumbnails": "Regenerating thumbnails",
+      "scan": "Scanning library"
+    },
+    "phases": {
+      "idle": "Idle",
+      "migration": "Migration",
+      "derivatives": "Derivatives",
+      "discovery": "Discovery"
+    },
+    "summary": {
+      "migration": "Upgrading legacy thumbnails and previews before indexing starts.",
+      "derivativesThumbnails": "Generating feed thumbnails, profile thumbnails, and video posters.",
+      "derivativesRebuild": "Generating any missing thumbnails and previews for the rebuilt library.",
+      "derivatives": "Generating thumbnails and previews for queued changes.",
+      "discoveryThumbnails": "Loading indexed media before thumbnail regeneration starts.",
+      "discoveryRebuild": "Discovering folders and media for the current gallery root.",
+      "discovery": "Discovering folders and media..."
+    },
+    "operations": {
+      "checking_derivatives": "Checking derivatives",
+      "backfilling_asset_key": "Backfilling asset key",
+      "moving_thumbnail": "Moving thumbnail",
+      "moving_preview": "Moving preview",
+      "repairing_thumbnail": "Repairing thumbnail",
+      "repairing_preview": "Repairing preview",
+      "regenerating_derivatives": "Regenerating derivatives",
+      "discovering_media": "Discovering folders and media",
+      "generating_thumbnail": "Generating thumbnail",
+      "generating_preview": "Generating preview",
+      "generating_thumbnail_and_preview": "Generating thumbnail and preview"
+    },
+    "metrics": {
+      "assetsChecked": "{value} assets checked",
+      "moved": "{count} moved",
+      "repaired": "{count} repaired",
+      "missing": "{count} missing",
+      "jobsComplete": "{value} jobs complete",
+      "thumbnails": "{count} thumbnails",
+      "previews": "{count} previews",
+      "foldersProcessed": "{value} folders processed",
+      "postsIndexed": "{value} posts indexed"
+    },
+    "stats": {
+      "folders": "Folders",
+      "posts": "Posts",
+      "thumbnails": "Thumbnails",
+      "previews": "Previews",
+      "assetsChecked": "Assets checked",
+      "filesMoved": "Files moved",
+      "filesRepaired": "Files repaired",
+      "missingFiles": "Missing files",
+      "jobsComplete": "Jobs complete",
+      "queuedJobs": "Queued jobs",
+      "foldersFound": "Folders found",
+      "foldersProcessed": "Folders processed",
+      "postsFound": "Posts found",
+      "postsIndexed": "Posts indexed"
+    }
+  },
+  "errors": {
+    "loadAppStats": "Unable to load app stats",
+    "scanStatusConnectionLost": "Lost connection while refreshing scan status.",
+    "sessionEnded": "Your session ended. Log in again.",
+    "loadAccessStatus": "Unable to load access protection status.",
+    "updateSavedPost": "Unable to update saved post",
+    "collectionNameExists": "Collection name already exists.",
+    "collectionNotFound": "Collection not found.",
+    "defaultCollectionManaged": "Default collection membership is managed by the bookmark button.",
+    "loadCollection": "Unable to load collection",
+    "loadFeed": "Unable to load feed",
+    "loadFolderStories": "Unable to load folder stories",
+    "loadStoryCapsule": "Unable to load this story capsule",
+    "loadFolder": "Unable to load folder",
+    "loadFolderSharing": "Unable to load folder sharing",
+    "loadHomeRail": "Unable to load the home rail",
+    "loadFeedCapsule": "Unable to load this feed capsule",
+    "unlockFolderShare": "Unable to unlock this folder share.",
+    "loadSharedPost": "Unable to load this shared post.",
+    "loadPost": "Unable to load post"
   }
 }

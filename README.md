@@ -1,36 +1,42 @@
 <div align="center">
 
-<a href="https://foldergram.intentdeep.com/">
-  <img src="client/public/github_banner.png" alt="Foldergram" />
+<a href="https://demo.foldergram.app/">
+  <img src="docs/media/foldergram-readme.gif" alt="Foldergram demo showing the Home feed, Reels, and Library" />
 </a>
 <br /><br />
-<a href="https://foldergram.intentdeep.com/">
+<a href="https://foldergram.app/">
   <img src="client/public/favicon.svg" width="80" alt="Foldergram Logo" />
 </a>
 
 # Foldergram
 
-**Local-only photo and video gallery for folders, with an Instagram-inspired browsing pattern.**
+**Local-first photo and video gallery for your folders, with Instagram-inspired browsing and optional read-only Immich integration.**
 
 [![Available on GHCR](https://img.shields.io/badge/GHCR-foldergram-blue?style=flat-square&logo=docker)](https://github.com/foldergram/foldergram/pkgs/container/foldergram)
-[![LIVE DEMO](https://img.shields.io/badge/LIVE%20DEMO-FOLDERGRAM-a951ab?style=flat-square&logo=googlechrome&logoColor=white)](https://foldergram.intentdeep.com/)
+[![LIVE DEMO](https://img.shields.io/badge/LIVE%20DEMO-FOLDERGRAM-a951ab?style=flat-square&logo=googlechrome&logoColor=white)](https://demo.foldergram.app/)
 [![Node.js Version](https://img.shields.io/badge/Node.js-22%20LTS-green?style=flat-square&logo=nodedotjs)](https://nodejs.org/)
 [![Vue 3](https://img.shields.io/badge/Vue.js-3-4fc08d?style=flat-square&logo=vuedotjs)](https://vuejs.org/)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg?style=flat-square)](https://www.gnu.org/licenses/agpl-3.0)
+[![Discord](https://img.shields.io/badge/Discord-Join%20the%20community-5865F2?style=flat-square&logo=discord&logoColor=white)](https://discord.gg/XPMu6b2NjB)
+[![Patreon](https://img.shields.io/badge/Patreon-Support%20development-F96854?style=flat-square&logo=patreon&logoColor=white)](https://www.patreon.com/sajjadalis)
 
-[Live Demo](https://foldergram.intentdeep.com/) • [Features](#features) • [Installation](#installation) • [Configuration](#configuration) • [Tech Stack](#tech-stack) • [Contributing](CONTRIBUTING.md)
+[Website](https://foldergram.app/) • [Documentation](https://docs.foldergram.app/) • [Live Demo](https://demo.foldergram.app/) • [Features](#features) • [Installation](#installation) • [Configuration](#configuration) • [Tech Stack](#tech-stack) • [Contributing](CONTRIBUTING.md)
 
-**Try the public demo:** [foldergram.intentdeep.com](https://foldergram.intentdeep.com/)
+**Try the public demo:** [demo.foldergram.app](https://demo.foldergram.app/)
 
 </div>
 
 ---
 
-Foldergram is a self-hosted web application that turns your local folders into a beautiful, instagram-style feed and profile. It turns your local folder to app folders (profiles), and serves a lightning-fast Progressive Web App (PWA).
+Foldergram brings your photos and videos together in a self-hosted gallery with a familiar feed, folder profiles, and a media viewer. Browse multiple local galleries, connect Immich, or use both, with originals kept where they are.
 
-Foldergram indexes supported media from a configured `GALLERY_ROOT`, stores metadata in SQLite, generates thumbnails and previews, and serves a fast feed-style web app for local browsing. Derivatives can be generated during scans or lazily on first request, and image detail pages can be configured to use generated previews or originals. The current app includes Home, Reels, Explore, Library, Likes, Moments or Highlights, App Folder pages, post detail views, original-media download controls, delete actions, scan controls, and rebuild tools.
+## Multiple local galleries
 
-Generated derivatives are now stored under stable asset-key shards instead of mirroring source folders. Existing libraries stay readable during upgrade, then migrate in place on the next full scan. During that upgrade, Foldergram keeps stored paths pointed at files that already exist, repairs surviving legacy derivatives where possible, and lets later folder moves preserve the same indexed media identity and reuse existing thumbnails/previews. Scan status distinguishes discovery, derivative migration, and derivative generation so long-running maintenance work can report the right kind of progress for each phase.
+Keep photos and videos across several folders or drives and browse them together in Foldergram. Manage each location in **Settings → Sources**, with your existing gallery included automatically and originals kept in place. [Set up local galleries →](docs/local-galleries.md)
+
+## Immich integration
+
+Connect your Immich folders and albums to enjoy Foldergram's browsing experience alongside local media, or use it with Immich alone. The connection is read-only, and your Foldergram likes and saved collections stay local. [Connect Immich →](docs/immich.md)
 
 ## Features
 
@@ -41,34 +47,49 @@ Generated derivatives are now stored under stable asset-key shards instead of mi
 - Library browsing with App Folder search, sorting, and delete actions.
 - App Folder pages with a posts grid and a folder-specific `Reels` tab when videos exist.
 - Shared likes in SQLite for signed-in admin/viewer sessions, plus browser-local favorites in public mode.
-- Image and video support with configurable eager or lazy derivative generation for fast browsing.
+- Photo thumbnails and previews, plus [on-demand streaming for local videos](#video-playback).
+- [Carousel posts](docs/carousel-posts.md) with 2–20 images, animated images, and videos in one swipeable post.
 - Original-media download controls on home feed cards, post detail, and stories, alongside open-original actions.
 - Optional role-based local access with admin, viewer, and public browse modes.
 - Settings split into `General Settings` for Home/Reels defaults, language selection, stories and carousel folder modes, and excluded folders, plus `Scan & Library` for scan and rebuild actions.
 - Phase-aware scan progress for first indexing, derivative migration, and rebuilds.
 - A web app manifest plus production service worker registration.
-- A debounced filesystem watcher in development mode only.
-- No multi-user accounts, cloud sync, uploads, comments, messaging, notifications, or remote APIs.
+- An optional debounced filesystem watcher in development mode, disabled by default.
+- No multi-user accounts, cloud uploads, comments, messaging, or notifications. Local sources need no remote APIs; the optional [Immich integration](docs/immich.md) synchronizes remote metadata and fetches media through its read-only API.
 
 ## How It Works
 
-Foldergram maps directly to your filesystem:
+For local sources, Foldergram maps directly to your filesystem:
 
 1. **App Folders:** Any non-hidden folder under `GALLERY_ROOT` that directly contains supported media becomes one indexed App Folder. In reserved carousel mode, a folder also qualifies when its `carousels/` directory has an immediate child containing supported media directly.
 2. **Posts:** Each supported image or video directly inside an App Folder becomes one indexed post. Media in `AppFolder/carousels/Post name/` is grouped into a carousel post in reserved mode.
 3. **Nested folders stay separate:** Nested local folders are not merged into their parent App Folder. If a nested folder directly contains supported media, it becomes its own App Folder with parent folder name in the route (e.g. /folder/parent-nested).
 4. **Root files are ignored:** Files placed directly in `GALLERY_ROOT` are ignored.
+5. **Folder markers:** A regular file named exactly `.nofoldergram` excludes its containing folder and all descendants. A marker directly in `GALLERY_ROOT` is ignored.
 
-Runtime reads come from SQLite and generated derivatives, not from live filesystem scans on every request.
+Foldergram uses its SQLite index to list your library and reads originals or generated files when you open media.
 
 ### Supported Formats
 
 - **Images:** `.jpg`, `.jpeg`, `.png`, `.webp`, `.gif`, `.avif`
+- **Opt-in preview:** [local still HEIC and HEIF](docs/media-processing.md#experimental-local-heic-and-heif).
 - **Videos:** `.mp4`, `.mov`, `.m4v`, `.webm`, `.mkv`
 
 Animated image files keep animation in the post viewer preview and home feed cards. Folder/profile grids and other thumbnail surfaces remain static. Static AVIF files stay on the normal image pipeline; animated AVIF image sequences generate static WebP thumbnails and animated WebP previews.
 
 For source installs, video support and animated AVIF image-sequence processing require `ffmpeg` and `ffprobe`. The Docker image installs them inside the container.
+
+### Video playback
+
+New local videos use streaming by default. Foldergram plays the original when
+the browser can handle it. Otherwise, it converts short sections as you watch.
+This saves space on MP4 previews, though starting or seeking in a video can take
+longer when it needs conversion.
+
+Videos already in your library keep their current playback after an upgrade. To free space,
+open **Settings → Scan & Library → Switch to streaming and remove video
+previews** and review the estimate before you confirm. Immich playback works as
+before. [See how to switch existing videos](docs/media-processing.md#switch-existing-local-videos-to-streaming).
 
 ## Installation
 
@@ -113,8 +134,9 @@ For the default Docker Compose setup, the container uses the image's built-in
 production defaults plus the mounted `./data/...` volumes. The source-install
 `.env` file is not read inside the container unless you wire that in yourself.
 
-The shipped Compose file includes `IMAGE_DETAIL_SOURCE: preview` and
-`DERIVATIVE_MODE: eager`.
+The shipped Compose file uses streaming for new local videos and stores the
+temporary cache in `./data/hls-cache`. It also sets
+`IMAGE_DETAIL_SOURCE: preview` and `DERIVATIVE_MODE: eager`.
 
 If you want lazy derivatives or original-backed image detail pages in Docker,
 edit those values in `docker-compose.yml` before starting the container.
@@ -152,14 +174,14 @@ This command uses the same runtime settings and volumes, but builds the image lo
 
 Requirements:
 
-- Node.js 22
+- Node.js 22.23.4 or a newer patched Node.js 22 release
 - `npm` or `pnpm`
 - `ffmpeg` and `ffprobe` if you want video support or animated AVIF image-sequence processing outside Docker
 
 1. Clone the repository:
 
 ```bash
-git clone https://github.com/foldergram/foldergram.git
+git clone --branch main https://github.com/foldergram/foldergram.git
 cd foldergram
 ```
 
@@ -185,13 +207,10 @@ pnpm dev
 npm run dev
 ```
 
-`pnpm dev`, `pnpm dev:server`, and `pnpm start` now run versioned SQLite
-migrations automatically before the server boots. Use `pnpm migrate` if you
-want to apply pending migrations without starting the app.
+Server startup applies pending SQLite migrations automatically. Use `pnpm migrate`
+to apply them without starting the app.
 
-On the first start after upgrading from an older supported Foldergram release,
-the app automatically baselines the existing SQLite database and then applies
-later ordered migrations on future upgrades.
+For existing installations, follow the [upgrade instructions](docs/installation.md#upgrading-an-existing-installation) to preserve your data and review any Carousel folder migration choice.
 
 Development ports:
 
@@ -228,12 +247,13 @@ data/
   ├─ gallery/       # Original source media
   ├─ db/
   │   └─ gallery.sqlite
-  ├─ thumbnails/    # Generated thumbnails and poster images, sharded by asset key
-  └─ previews/      # Generated previews, sharded by asset key
+  ├─ thumbnails/    # Thumbnails and video posters
+  ├─ previews/      # Saved previews
+  └─ hls-cache/     # Temporary video segments
 ```
 
-`GALLERY_ROOT` only needs read access. `DB_DIR`, `THUMBNAILS_DIR`, and
-`PREVIEWS_DIR` must be writable. `<DATA_ROOT>/scan-errors` is created on
+`GALLERY_ROOT` only needs read access. Foldergram needs write access to
+`DB_DIR`, `THUMBNAILS_DIR`, `PREVIEWS_DIR`, and the streaming cache. `<DATA_ROOT>/scan-errors` is created on
 demand and must be writable when skip mode produces scan reports.
 
 | Variable                      | Default             | Description                                                               |
@@ -248,20 +268,23 @@ demand and must be writable when skip mode produces scan reports.
 | `DB_DIR`                      | `./data/db`         | SQLite database directory. Startup migrations target `<DB_DIR>/gallery.sqlite`. |
 | `THUMBNAILS_DIR`              | `./data/thumbnails` | Generated thumbnail output directory.                                     |
 | `PREVIEWS_DIR`                | `./data/previews`   | Generated preview output directory.                                       |
+| `VIDEO_DELIVERY_MODE`         | `streaming`         | Use `previews` to keep saving MP4 previews when new local videos need them. |
+| `HLS_CACHE_DIR`               | `<DATA_ROOT>/hls-cache` | Temporary video segments. See the [video playback settings](docs/configuration.md#video-playback). |
 | `IMAGE_DETAIL_SOURCE`         | `preview`           | For image detail pages, use generated previews or stream originals.       |
 | `DERIVATIVE_MODE`             | `eager`             | Generate derivatives during scans or lazily on first request.             |
 | `LOG_VERBOSE`                 | `0`                 | Truthy values are `1`, `true`, `yes`, and `on`.                           |
 | `SCAN_MEDIA_ERROR_MODE`       | `skip`              | Use `skip` to report supported-media failures and continue, or `fail`.    |
+| `GALLERY_WATCH_ENABLED`       | `false`             | Opt in to automatic gallery scans in development after a manual scan or rebuild. Production never watches. |
 | `SCAN_DISCOVERY_CONCURRENCY`  | `4`                 | Folder discovery concurrency.                                             |
 | `SCAN_DERIVATIVE_CONCURRENCY` | `4`                 | Derivative generation concurrency.                                        |
-| `PUBLIC_DEMO_MODE`            | `0`                 | When enabled, all API mutations become read-only and return `403`.        |
+| `PUBLIC_DEMO_MODE`            | `0`                 | Blocks library changes in public demos and allows video playback.        |
 | `CSRF_TRUSTED_ORIGINS`        | empty               | Comma-separated extra browser origins allowed for mutating API requests.  |
 
 `DATA_ROOT` is the base path for the app's local storage layout. If you set
 only `DATA_ROOT`, Foldergram will default the other storage paths to
-`<DATA_ROOT>/gallery`, `<DATA_ROOT>/db`, `<DATA_ROOT>/thumbnails`, and
-`<DATA_ROOT>/previews`. Set `GALLERY_ROOT`, `DB_DIR`, `THUMBNAILS_DIR`, or
-`PREVIEWS_DIR` separately only when you need a non-standard layout.
+`<DATA_ROOT>/gallery`, `<DATA_ROOT>/db`, `<DATA_ROOT>/thumbnails`,
+`<DATA_ROOT>/previews`, and `<DATA_ROOT>/hls-cache`. Override individual paths
+if you use a different layout.
 Per-run full scan error reports are written under `<DATA_ROOT>/scan-errors/`
 when a scan records supported-media failures.
 
@@ -275,6 +298,7 @@ not read directly by the container.
 
 ### Excluded Folders
 
+- Place an empty `.nofoldergram` file inside a folder to exclude that folder and its entire subtree, including stories and carousel posts. The filename is fixed and contents are ignored.
 - Use `GALLERY_EXCLUDED_FOLDERS` to skip unwanted source folders during discovery and rescans.
 - Rules without a slash match a folder name anywhere in the gallery tree, such as `@eaDir` or `thumbnails`.
 - Rules with a slash match one exact relative folder path beneath `GALLERY_ROOT`, such as `Archive/cache`.
@@ -282,22 +306,41 @@ not read directly by the container.
 - `General Settings` can add or remove custom exclusion rules at runtime. Env-backed rules stay read-only there and still require a restart to change.
 - After changing excluded folders, stories mode, or carousel mode in `General Settings`, follow the action shown in `Scan & Library` so indexed folders and posts are classified correctly. Run a full scan normally; use the index rebuild when the gallery location requires one.
 
+For example, `Archive` and everything below it are excluded, while `Trips` is indexed:
+
+```text
+gallery/
+  Trips/
+    photo.jpg
+  Archive/
+    .nofoldergram
+    old-photo.jpg
+    Nested/
+      another-photo.jpg
+```
+
+Adding or removing a marker triggers a debounced full scan in development mode.
+In Docker and other production deployments, run a scan from `Settings -> Scan & Library`
+after changing a marker. Exclusion soft-deletes existing index records; removing
+the marker and scanning again restores them. Originals remain untouched, and
+derivatives follow the usual retention and cleanup rules.
+
 ### Detail Media and Derivative Timing
 
 - `IMAGE_DETAIL_SOURCE=preview` keeps image detail pages on generated previews.
 - `IMAGE_DETAIL_SOURCE=original` makes image detail pages stream `/api/originals/:id`.
-- `DERIVATIVE_MODE=eager` generates thumbnails and previews during scans.
-- `DERIVATIVE_MODE=lazy` indexes metadata during scans, then generates missing files the first time `/thumbnails/...` or `/previews/...` is requested and caches them on disk.
+- `DERIVATIVE_MODE=eager` generates thumbnails and any required previews during scans.
+- `DERIVATIVE_MODE=lazy` generates those files when first requested and saves them for later.
 - `SCAN_MEDIA_ERROR_MODE=skip` reports supported image and video processing failures, skips those files, and lets the scan finish as `completed_with_errors`.
+- Directory read failures below a source root also preserve the skipped subtree's index and let readable sibling folders finish indexing and generating derivatives. Source-root read failures still stop the scan.
 - `SCAN_MEDIA_ERROR_MODE=fail` preserves fail-fast behavior for those same scan-time media errors.
 - When a scan records skipped media failures, Foldergram stores a short sample in SQLite, writes the full per-run report under `<DATA_ROOT>/scan-errors/`, and shows that report path in the admin Settings view.
 
-These flags are independent:
-
-- feed cards, folder grids, avatars, and other list surfaces still use generated derivatives
-- `IMAGE_DETAIL_SOURCE` affects images only; videos still default to preview playback
-- `Rebuild Library Index` refreshes the SQLite-backed index; in lazy mode it does not pre-generate missing derivatives
-- `Regenerate Thumbnails` remains a manual thumbnail and video-poster rebuild only; it does not rebuild previews
+**Scan for changes** checks for new, changed, and missing files. **Scan and
+repair derivatives** also checks thumbnails and previews for unchanged files.
+To free space by removing video previews, use the separate [streaming
+cleanup](docs/media-processing.md#switch-existing-local-videos-to-streaming).
+**Regenerate Thumbnails** rebuilds thumbnails and video posters.
 
 ### Access Protection
 
@@ -321,12 +364,12 @@ To run Foldergram as a public read-only demo, set the following in `.env`:
 ```env
 NODE_ENV=production
 PUBLIC_DEMO_MODE=1
-CSRF_TRUSTED_ORIGINS=https://foldergram.intentdeep.com
+CSRF_TRUSTED_ORIGINS=https://demo.foldergram.app
 ```
 
-`PUBLIC_DEMO_MODE=1` blocks every `POST`, `PUT`, `PATCH`, and `DELETE` request
-under `/api`, including future routes. `CSRF_TRUSTED_ORIGINS` is
-only needed when the browser-visible origin differs from the upstream Node host seen by Express, such as behind a reverse proxy or HTTPS terminator.
+In demo mode, people can browse and stream videos without changing the library.
+Set `CSRF_TRUSTED_ORIGINS` if the public URL differs from the origin Foldergram
+sees, such as when you use a reverse proxy.
 
 ## Tech Stack
 
@@ -357,32 +400,50 @@ only needed when the browser-visible origin differs from the upstream Node host 
 Client translations live under `client/src/locales/`.
 
 - `en.json` is the canonical source locale and the first place new UI copy should be added.
-- `es.json` and `zh.json` are the shipped Spanish and Chinese translations for the client.
+- `es.json`, `zh.json`, and `de.json` are the shipped Spanish, Chinese, and German translations for the client.
 - `client/src/locales/index.ts` wires locale resolution and the Vue I18n runtime.
 - `pnpm --filter @foldergram/client test` includes a locale validation test that checks locale keys against `en.json`.
 
 ## Scripts
 
-- `pnpm dev`
-- `pnpm dev:server`
-- `pnpm dev:client`
-- `pnpm dev:docs`
-- `pnpm build`
-- `pnpm migrate`
-- `pnpm start`
-- `pnpm test`
-- `pnpm rescan`
+| Command | Description |
+| --- | --- |
+| `pnpm dev` | Start the API, client, and docs development servers. |
+| `pnpm dev:server` | Start only the API development server. |
+| `pnpm dev:client` | Start only the Vite client development server. |
+| `pnpm dev:docs` | Start only the VitePress docs development server. |
+| `pnpm build` | Build the server and client for production. |
+| `pnpm build:server` | Build only the server. |
+| `pnpm build:client` | Type-check and build only the client. |
+| `pnpm build:docs` | Build the documentation site. |
+| `pnpm migrate` | Apply pending SQLite migrations without starting the app. |
+| `pnpm start` | Start the production server and serve the built client. |
+| `pnpm test` | Run the server and client unit and integration tests. |
+| `pnpm test:server` | Run only the server tests. |
+| `pnpm test:client` | Run only the client tests. |
+| `pnpm test:browser` | Run the Chromium browser regression tests. |
+| `pnpm rescan` | Scan the configured gallery and update its index. |
 
 ## Contributing
 
-Foldergram welcomes small, clearly aligned pull requests for bug fixes, documentation, tests, and focused polish.
+Contributions are welcome! You can help by reporting bugs, suggesting improvements, improving documentation and translations, or submitting pull requests for fixes, tests, and UI polish.
 
-Before working on major features, architectural changes, or changes to core behavior such as scanning, indexing, routing, auth or access flow, and storage strategy, open an issue or discussion first. Pull requests for large changes that were not discussed in advance will not be accepted.
+Start contribution branches from the latest `develop` and target `develop` in your pull request. The default branch, `main`, documents stable releases.
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the full contribution policy, local setup notes, branch naming guidance, and pull request expectations.
+For major features or changes to core behavior such as scanning, indexing, access, or storage, please open an issue or discussion first so we can agree on the approach before you invest time in an implementation.
 
-## Carousel posts
+See [CONTRIBUTING.md](CONTRIBUTING.md) for local setup, project guidelines, and tips for preparing a pull request.
 
-Foldergram supports one post containing 2–20 ordered images, animated images, and videos. Put each post in `AppFolder/carousels/Post name/`; filename order controls its slides and the first item is its cover. A carousel counts as one post, has one caption, and its videos are excluded from Reels. The index stores visible posts separately from physical media through `posts` and `post_items`.
+## Community
 
-See [Posts with Multiple Photos or Videos](docs/carousel-posts.md) for the complete source tree, edge cases, settings, and troubleshooting guide.
+Join our [Discord server](https://discord.gg/XPMu6b2NjB) to ask questions, share ideas, and connect with other Foldergram users. You can also use [GitHub Discussions](https://github.com/foldergram/foldergram/discussions) for feature discussions and longer conversations, or [GitHub Issues](https://github.com/foldergram/foldergram/issues) to report bugs.
+
+## Support Foldergram
+
+If you enjoy using Foldergram, consider [supporting its development on Patreon](https://www.patreon.com/sajjadalis). Your support helps me dedicate more time to maintenance, improvements, and new features.
+
+Thank you to everyone who supports, contributes to, and shares Foldergram.
+
+---
+
+Hosting sponsored by [Simafri](https://www.simafri.com/en/managed-vps/) (managed VPS)

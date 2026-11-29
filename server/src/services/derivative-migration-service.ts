@@ -8,9 +8,9 @@ import {
   STALE_DERIVATIVE_GC_LAST_RUN_AT_SETTING_KEY
 } from '../constants/app-setting-keys.js';
 import { appConfig } from '../config/env.js';
-import { appSettingsRepository, imageRepository } from '../db/repositories.js';
+import { appSettingsRepository, imageRepository, listFolderIdsRequiringSharedPreviews } from '../db/repositories.js';
 import type { ImageRecord } from '../types/models.js';
-import { getMediaTypeFromExtension, getPreviewRelativePath, getThumbnailRelativePath } from '../utils/image-utils.js';
+import { getMediaTypeFromExtension, getPreviewRelativePath, getThumbnailRelativePath, isHeicImage } from '../utils/image-utils.js';
 import { resolveOriginalPath } from '../utils/media-paths.js';
 import {
   DERIVATIVE_STORAGE_LAYOUT_VERSION,
@@ -19,8 +19,11 @@ import {
   getPreviewPathForAssetKey,
   getThumbnailPathForAssetKey
 } from '../utils/derivative-paths.js';
+import { isNonemptyDerivative } from '../utils/derivative-cache.js';
+import { shouldGenerateVideoPreview } from '../utils/video-playback-policy.js';
 import { normalizePath, safeJoin } from '../utils/path-utils.js';
 import { generateDerivatives } from './derivative-service.js';
+import { indexedHeicSource } from './heic/indexed-source.js';
 import { log } from './log-service.js';
 
 const MIGRATION_BATCH_SIZE = 200;
@@ -52,6 +55,7 @@ export interface DerivativeMigrationProgress {
 interface EnsureMigratedOptions {
   onProgress?: (progress: DerivativeMigrationProgress) => void;
   onError?: (error: DerivativeMigrationRepairError) => void | Promise<void>;
+  sharedPreviewFolderIds?: Set<number>;
 }
 
 export interface DerivativeMigrationSummary extends DerivativeMigrationProgress {
@@ -238,6 +242,7 @@ class DerivativeMigrationService {
       };
     }
 
+    const sharedPreviewFolderIds = options.sharedPreviewFolderIds ?? listFolderIdsRequiringSharedPreviews();
     let cursor = Number.parseInt(appSettingsRepository.get(DERIVATIVE_STORAGE_MIGRATION_CURSOR_SETTING_KEY) ?? '0', 10);
     if (!Number.isFinite(cursor) || cursor < 0) {
       cursor = 0;
@@ -300,7 +305,7 @@ class DerivativeMigrationService {
               currentFile
             });
           }
-        });
+        }, sharedPreviewFolderIds);
 
         migratedRows += 1;
         cursor = row.id;
@@ -358,7 +363,7 @@ class DerivativeMigrationService {
             sourcePath
           });
         }
-      });
+      }, sharedPreviewFolderIds);
       repairedRows = repairSummary.repairedRows;
       repairErrors = repairSummary.repairErrors;
     }
@@ -455,7 +460,8 @@ class DerivativeMigrationService {
       onBackfilledAssetKey?: () => void;
       onThumbnailMoved?: () => void;
       onPreviewMoved?: () => void;
-    } = {}
+    } = {},
+    sharedPreviewFolderIds = listFolderIdsRequiringSharedPreviews()
   ): Promise<{ missingFiles: number }> {
     let assetKey = row.asset_key;
 
@@ -466,8 +472,9 @@ class DerivativeMigrationService {
     }
 
     const mediaType = row.media_type ?? getMediaTypeFromExtension(row.extension || path.extname(row.relative_path));
-    const nextThumbnailPath = getThumbnailPathForAssetKey(assetKey);
-    const nextPreviewPath = getPreviewPathForAssetKey(assetKey, mediaType);
+    const isHeic = isHeicImage(row);
+    const nextThumbnailPath = isHeic ? row.thumbnail_path : getThumbnailPathForAssetKey(assetKey);
+    const nextPreviewPath = isHeic ? row.preview_path : getPreviewPathForAssetKey(assetKey, mediaType);
 
     let missingFiles = 0;
 
@@ -481,8 +488,8 @@ class DerivativeMigrationService {
       callbacks.onPreviewMoved?.();
     }
 
-    const nextThumbnailExists = await fileExists(safeJoin(appConfig.thumbnailsDir, nextThumbnailPath));
-    const nextPreviewExists = await fileExists(safeJoin(appConfig.previewsDir, nextPreviewPath));
+    const nextThumbnailExists = await isNonemptyDerivative(safeJoin(appConfig.thumbnailsDir, nextThumbnailPath));
+    const nextPreviewExists = await isNonemptyDerivative(safeJoin(appConfig.previewsDir, nextPreviewPath));
     const resolvedThumbnailPath = nextThumbnailExists ? nextThumbnailPath : row.thumbnail_path;
     const resolvedPreviewPath = nextPreviewExists ? nextPreviewPath : row.preview_path;
 
@@ -490,7 +497,7 @@ class DerivativeMigrationService {
       missingFiles += 1;
     }
 
-    if (!nextPreviewExists) {
+    if (!nextPreviewExists && this.expectsPreview(row, sharedPreviewFolderIds)) {
       missingFiles += 1;
     }
 
@@ -510,7 +517,8 @@ class DerivativeMigrationService {
       onRegeneratingDerivatives?: (currentFile: string, repairedFiles: number) => void;
       onMissingFilesCounted?: (missingFiles: number) => void;
       onRepairError?: (currentFile: string, message: string, sourcePath: string | null) => void | Promise<void>;
-    } = {}
+    } = {},
+    sharedPreviewFolderIds = listFolderIdsRequiringSharedPreviews()
   ): Promise<MissingDerivativeRepairSummary> {
     let repairedFiles = 0;
     let repairedRows = 0;
@@ -532,7 +540,7 @@ class DerivativeMigrationService {
           onRegeneratingDerivatives: (repairedFiles) => {
             callbacks.onRegeneratingDerivatives?.(currentFile, repairedFiles);
           }
-        });
+        }, sharedPreviewFolderIds);
 
         if (repairSummary.regenerationError) {
           repairErrors += 1;
@@ -588,7 +596,8 @@ class DerivativeMigrationService {
       onRepairingThumbnail?: () => void;
       onRepairingPreview?: () => void;
       onRegeneratingDerivatives?: (repairedFiles: number) => void;
-    } = {}
+    } = {},
+    sharedPreviewFolderIds = listFolderIdsRequiringSharedPreviews()
   ): Promise<{ repairedFiles: number; missingFiles: number; repaired: boolean; regenerationError: RepairRowError | null }> {
     let assetKey = row.asset_key;
     let repairedFiles = 0;
@@ -600,16 +609,19 @@ class DerivativeMigrationService {
     }
 
     const mediaType = row.media_type ?? getMediaTypeFromExtension(row.extension || path.extname(row.relative_path));
-    const targetThumbnailPath = getThumbnailPathForAssetKey(assetKey);
-    const targetPreviewPath = getPreviewPathForAssetKey(assetKey, mediaType);
+    const isHeic = isHeicImage(row);
+    const targetThumbnailPath = isHeic ? row.thumbnail_path : getThumbnailPathForAssetKey(assetKey);
+    const targetPreviewPath = isHeic ? row.preview_path : getPreviewPathForAssetKey(assetKey, mediaType);
 
     const repairedThumbnail = await this.promoteDerivativeCandidate(
       appConfig.thumbnailsDir,
       targetThumbnailPath,
       this.uniqueDerivativePaths([
         row.thumbnail_path,
-        ...LEGACY_DERIVATIVE_STORAGE_LAYOUT_VERSIONS.map((layoutVersion) => getThumbnailPathForAssetKey(assetKey, layoutVersion)),
-        getThumbnailRelativePath(row.relative_path)
+        ...(isHeic ? [] : [
+          ...LEGACY_DERIVATIVE_STORAGE_LAYOUT_VERSIONS.map((layoutVersion) => getThumbnailPathForAssetKey(assetKey, layoutVersion)),
+          getThumbnailRelativePath(row.relative_path)
+        ])
       ])
     );
     if (repairedThumbnail > 0) {
@@ -622,8 +634,10 @@ class DerivativeMigrationService {
       targetPreviewPath,
       this.uniqueDerivativePaths([
         row.preview_path,
-        ...LEGACY_DERIVATIVE_STORAGE_LAYOUT_VERSIONS.map((layoutVersion) => getPreviewPathForAssetKey(assetKey, mediaType, layoutVersion)),
-        getPreviewRelativePath(row.relative_path, mediaType)
+        ...(isHeic ? [] : [
+          ...LEGACY_DERIVATIVE_STORAGE_LAYOUT_VERSIONS.map((layoutVersion) => getPreviewPathForAssetKey(assetKey, mediaType, layoutVersion)),
+          getPreviewRelativePath(row.relative_path, mediaType)
+        ])
       ])
     );
     if (repairedPreview > 0) {
@@ -635,20 +649,25 @@ class DerivativeMigrationService {
     const previewAbsolutePath = safeJoin(appConfig.previewsDir, targetPreviewPath);
     let sourcePath: string | null = null;
     try {
-      sourcePath = resolveOriginalPath(row.relative_path);
+      sourcePath = resolveOriginalPath(row.relative_path, row.source_id);
     } catch {
       sourcePath = null;
     }
 
     const sourceExists = sourcePath ? await fileExists(sourcePath) : false;
-    const thumbnailExistsBeforeGenerate = await fileExists(thumbnailAbsolutePath);
-    const previewExistsBeforeGenerate = await fileExists(previewAbsolutePath);
+    const thumbnailExistsBeforeGenerate = await isNonemptyDerivative(thumbnailAbsolutePath);
+    const previewExistsBeforeGenerate = await isNonemptyDerivative(previewAbsolutePath);
+    const previewExpected = this.expectsPreview(row, sharedPreviewFolderIds);
 
-    if ((!thumbnailExistsBeforeGenerate || !previewExistsBeforeGenerate) && sourcePath && sourceExists) {
+    if ((!thumbnailExistsBeforeGenerate || (previewExpected && !previewExistsBeforeGenerate)) && sourcePath && sourceExists) {
       try {
         const derivatives = await generateDerivatives(sourcePath, row.relative_path, false, {
           thumbnailPath: targetThumbnailPath,
-          previewPath: targetPreviewPath
+          previewPath: targetPreviewPath,
+          ...(isHeic ? { heicSource: indexedHeicSource(row, sourcePath, { allowTrashed: true }) } : {}),
+          ...(row.media_type === 'video'
+            ? { videoPreviewPolicy: previewExpected ? 'required' as const : 'skip' as const }
+            : {})
         });
         const regeneratedFiles = Number(derivatives.generatedThumbnail) + Number(derivatives.generatedPreview);
         if (regeneratedFiles > 0) {
@@ -664,8 +683,8 @@ class DerivativeMigrationService {
       }
     }
 
-    const thumbnailExists = await fileExists(thumbnailAbsolutePath);
-    const previewExists = await fileExists(previewAbsolutePath);
+    const thumbnailExists = await isNonemptyDerivative(thumbnailAbsolutePath);
+    const previewExists = await isNonemptyDerivative(previewAbsolutePath);
     const resolvedThumbnailPath = thumbnailExists ? targetThumbnailPath : row.thumbnail_path;
     const resolvedPreviewPath = previewExists ? targetPreviewPath : row.preview_path;
 
@@ -674,11 +693,11 @@ class DerivativeMigrationService {
     }
 
     let missingFiles = 0;
-    if (!(await fileExists(safeJoin(appConfig.thumbnailsDir, resolvedThumbnailPath)))) {
+    if (!(await isNonemptyDerivative(safeJoin(appConfig.thumbnailsDir, resolvedThumbnailPath)))) {
       missingFiles += 1;
     }
 
-    if (!(await fileExists(safeJoin(appConfig.previewsDir, resolvedPreviewPath)))) {
+    if (previewExpected && !(await isNonemptyDerivative(safeJoin(appConfig.previewsDir, resolvedPreviewPath)))) {
       missingFiles += 1;
     }
 
@@ -693,6 +712,22 @@ class DerivativeMigrationService {
     };
   }
 
+  private expectsPreview(row: ImageRecord, sharedPreviewFolderIds: Set<number>): boolean {
+    if (row.media_type !== 'video') {
+      return true;
+    }
+
+    return shouldGenerateVideoPreview({
+      mediaType: row.media_type,
+      extension: row.extension || path.extname(row.relative_path),
+      fileSize: row.file_size,
+      width: row.width,
+      height: row.height,
+      playbackStrategy: row.playback_strategy,
+      videoDeliveryPolicy: row.video_delivery_policy
+    }, sharedPreviewFolderIds.has(row.folder_id) ? 'share' : 'normal');
+  }
+
   private async migrateDerivativeFile(rootDir: string, currentPath: string, nextPath: string): Promise<number> {
     if (currentPath === nextPath) {
       return 0;
@@ -701,7 +736,7 @@ class DerivativeMigrationService {
     const currentAbsolutePath = safeJoin(rootDir, currentPath);
     const nextAbsolutePath = safeJoin(rootDir, nextPath);
 
-    if (await fileExists(nextAbsolutePath)) {
+    if (await isNonemptyDerivative(nextAbsolutePath)) {
       if (await removeFileIfPresent(currentAbsolutePath)) {
         await pruneEmptyDirectories(rootDir, currentAbsolutePath);
       }
@@ -709,7 +744,7 @@ class DerivativeMigrationService {
       return 0;
     }
 
-    if (!(await fileExists(currentAbsolutePath))) {
+    if (!(await isNonemptyDerivative(currentAbsolutePath))) {
       return 0;
     }
 
@@ -720,7 +755,7 @@ class DerivativeMigrationService {
   }
 
   private async promoteDerivativeCandidate(rootDir: string, targetPath: string, candidates: string[]): Promise<number> {
-    if (await fileExists(safeJoin(rootDir, targetPath))) {
+    if (await isNonemptyDerivative(safeJoin(rootDir, targetPath))) {
       return 0;
     }
 
@@ -730,7 +765,7 @@ class DerivativeMigrationService {
       }
 
       const movedFiles = await this.migrateDerivativeFile(rootDir, candidatePath, targetPath);
-      if (movedFiles > 0 || await fileExists(safeJoin(rootDir, targetPath))) {
+      if (movedFiles > 0 || await isNonemptyDerivative(safeJoin(rootDir, targetPath))) {
         return movedFiles;
       }
     }

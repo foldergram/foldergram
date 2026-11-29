@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 
 import { useAuthStore } from '../stores/auth';
+import { useAppStore } from '../stores/app';
 import { useLikesStore } from '../stores/likes';
 import type { FeedItem } from '../types/api';
 import ReelActionRail from './ReelActionRail.vue';
@@ -40,7 +41,9 @@ describe('ReelActionRail', () => {
         canDeleteMedia: false,
         canAccessSettings: false,
         canUseSharedLikes: false,
-        canUseLocalFavorites: true
+        canUseLocalFavorites: true,
+        canUseSharedCollections: false,
+        canUseLocalCollections: true
       }
     });
 
@@ -88,7 +91,7 @@ describe('ReelActionRail', () => {
     expect(likesStore.isLiked(item.id)).toBe(true);
   });
 
-  it('renders the download control between the info toggle and folder link', () => {
+  it('keeps the other actions when downloads are hidden and respects source restrictions', async () => {
     const item = createFeedItem(22);
 
     const wrapper = mount(ReelActionRail, {
@@ -107,14 +110,28 @@ describe('ReelActionRail', () => {
 
     const controls = wrapper.findAll('.reel-action-rail > *');
 
-    expect(controls).toHaveLength(4);
-    expect(controls[1]?.find('button[aria-label="Show reel details"]').exists()).toBe(true);
+    expect(controls).toHaveLength(5);
+    expect(controls[0]?.attributes('aria-label')).toBe('Like post');
+    expect(controls[1]?.find('button[aria-label="Save post"]').exists()).toBe(true);
+    expect(controls[2]?.find('button[aria-label="Show reel details"]').exists()).toBe(true);
 
-    const downloadLink = controls[2];
+    const downloadLink = controls[3];
 
     expect(downloadLink?.attributes('aria-label')).toBe('Download original file');
     expect(downloadLink?.attributes('href')).toBe('/api/originals/22?download=1');
     expect(downloadLink?.attributes('title')).toBe('Download original file');
-    expect(controls[3]?.attributes('data-test')).toBe('folder-link');
+    expect(controls[4]?.attributes('data-test')).toBe('folder-link');
+
+    useAppStore().$patch({ stats: { scan: { isScanning: false }, preferences: { allowDownloads: false } } });
+    await flushPromises();
+    expect(wrapper.find('a[aria-label="Download original file"]').exists()).toBe(false);
+    expect(wrapper.get('button[aria-label="Show reel details"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="folder-link"]').exists()).toBe(true);
+
+    useAppStore().$patch({ stats: { scan: { isScanning: false }, preferences: { allowDownloads: true } } });
+    await flushPromises();
+    expect(wrapper.get('a[aria-label="Download original file"]').attributes('href')).toBe('/api/originals/22?download=1');
+    await wrapper.setProps({ item: { ...item, originalDownloadsAllowed: false } });
+    expect(wrapper.find('a[aria-label="Download original file"]').exists()).toBe(false);
   });
 });

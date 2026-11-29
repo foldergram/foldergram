@@ -181,6 +181,16 @@ describe('StoriesModal', () => {
     expect(video.attributes('src')).toBe(videoItem.previewUrl);
     expect(video.attributes('poster')).toBe(videoItem.thumbnailUrl);
     expect(wrapper.find('img[data-test="resilient-image"]').exists()).toBe(false);
+    expect((video.element as HTMLVideoElement).muted).toBe(true);
+
+    useAppStore().setVideoMuted(false);
+    await flushPromises();
+    expect((video.element as HTMLVideoElement).muted).toBe(false);
+
+    useAppStore().setVideoMuted(true);
+    await flushPromises();
+    expect((video.element as HTMLVideoElement).muted).toBe(true);
+    wrapper.unmount();
   });
 
   it('renders a download-original control and updates it when the active capsule changes', async () => {
@@ -220,6 +230,19 @@ describe('StoriesModal', () => {
     await flushPromises();
 
     expect(wrapper.get('a[aria-label="Download original file"]').attributes('href')).toBe('/api/originals/452?download=1');
+
+    useAppStore().$patch({ stats: { scan: { isScanning: false }, preferences: { allowDownloads: false } } });
+    await flushPromises();
+    expect(wrapper.find('a[aria-label="Download original file"]').exists()).toBe(false);
+    expect(getActiveStageTitle(wrapper)).toBe('Download Two');
+
+    useAppStore().$patch({ stats: { scan: { isScanning: false }, preferences: { allowDownloads: true } } });
+    await flushPromises();
+    expect(wrapper.get('a[aria-label="Download original file"]').attributes('href')).toBe('/api/originals/452?download=1');
+    store.currentImages[0]!.originalDownloadsAllowed = false;
+    await flushPromises();
+    expect(wrapper.find('a[aria-label="Download original file"]').exists()).toBe(false);
+    wrapper.unmount();
   });
 
   it('keeps the next arrow enabled on the last item when another capsule exists and advances into it', async () => {

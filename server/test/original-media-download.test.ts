@@ -12,7 +12,7 @@ import {
   getPreviewRelativePath,
   getThumbnailRelativePath
 } from '../src/utils/image-utils.js';
-import { LIBRARY_REBUILD_REQUIRED_SETTING_KEY } from '../src/constants/app-setting-keys.js';
+import { ALLOW_DOWNLOADS_SETTING_KEY, LIBRARY_REBUILD_REQUIRED_SETTING_KEY } from '../src/constants/app-setting-keys.js';
 
 type ApiModule = typeof import('../src/routes/api.js');
 type EnvModule = typeof import('../src/config/env.js');
@@ -27,6 +27,7 @@ interface MockResponse {
   json: ReturnType<typeof vi.fn>;
   sendFile: ReturnType<typeof vi.fn>;
   download: ReturnType<typeof vi.fn>;
+  setHeader: ReturnType<typeof vi.fn>;
 }
 
 interface RouteLayer {
@@ -97,12 +98,14 @@ describe.sequential('original media route download behavior', () => {
       vi.fn()
     );
 
+    expect(response.setHeader).toHaveBeenCalledWith('Cache-Control', 'public, no-cache');
     expect(response.sendFile).toHaveBeenCalledWith(image.absolute_path);
     expect(response.download).not.toHaveBeenCalled();
     expect(response.status).not.toHaveBeenCalled();
   });
 
-  it('downloads the original file as an attachment when download=1 is provided', async () => {
+  it.each([true, false])('serves download attachments when download button visibility is %s', async (allowDownloads) => {
+    appSettingsRepository.set(ALLOW_DOWNLOADS_SETTING_KEY, String(allowDownloads));
     const folder = folderRepository.upsert({ slug: 'album-download', name: 'Album Download', folderPath: 'album-download' });
     const image = await createIndexedMedia(folder, 'snow day.jpg', 2_000, 'preview');
     const handler = getRouteHandler('/originals/:id', 'get');
@@ -117,6 +120,7 @@ describe.sequential('original media route download behavior', () => {
       vi.fn()
     );
 
+    expect(response.setHeader).toHaveBeenCalledWith('Cache-Control', 'public, no-cache');
     expect(response.download).toHaveBeenCalledWith(image.absolute_path, 'snow day.jpg');
     expect(response.sendFile).not.toHaveBeenCalled();
     expect(response.status).not.toHaveBeenCalled();
@@ -239,7 +243,8 @@ describe.sequential('original media route download behavior', () => {
       status: vi.fn().mockReturnThis(),
       json: vi.fn().mockReturnThis(),
       sendFile: vi.fn().mockReturnThis(),
-      download: vi.fn().mockReturnThis()
+      download: vi.fn().mockReturnThis(),
+      setHeader: vi.fn().mockReturnThis()
     };
   }
 

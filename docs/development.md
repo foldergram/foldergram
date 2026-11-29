@@ -1,160 +1,178 @@
 ---
 title: Development
-description: Workspace scripts, local ports, watcher behavior, tests, and docs deployment details.
+description: Set up a local checkout, run tests, and prepare code or documentation changes.
 ---
 
 # Development
 
-## Workspace layout
+Use this guide to run Foldergram locally and test changes before opening a pull
+request. For a self-hosted installation, follow [Installation](./installation.md).
+Read [Contributing](https://github.com/foldergram/foldergram/blob/main/CONTRIBUTING.md)
+for branch rules and changes that need discussion first.
 
-```text
-.
-├─ client/
-├─ docs/
-├─ server/
-├─ data/
-├─ scripts/
-├─ package.json
-└─ pnpm-workspace.yaml
+## Set up a local checkout
+
+You need Node.js 22 and the pnpm version pinned in the root `package.json`
+(currently 10.28.0). Install FFmpeg and FFprobe to work on video playback,
+animated AVIF processing, or the media integration tests.
+
+From a fresh checkout, install the locked dependencies and create your local
+configuration:
+
+```bash
+pnpm install --frozen-lockfile
+cp .env.example .env
 ```
 
-## Root scripts
+If you already have a `.env`, keep it rather than copying over it. Use a
+disposable gallery, database, and media caches for development. Check
+`DATA_ROOT`, `GALLERY_ROOT`, `DB_DIR`, `THUMBNAILS_DIR`, `PREVIEWS_DIR`, and
+`HLS_CACHE_DIR` before starting the server. The example sets some paths
+explicitly, so changing `DATA_ROOT` alone may leave those overrides in place.
 
-| Command | What it runs |
+Start the development servers:
+
+```bash
+pnpm dev
+```
+
+| Service | Local address |
 | --- | --- |
-| `pnpm dev` | Server, client, and docs dev servers together |
-| `pnpm dev:server` | Server only |
-| `pnpm dev:client` | Client only |
-| `pnpm dev:docs` | VitePress docs only |
-| `pnpm build` | Server build plus client build |
-| `pnpm migrate` | Run pending server database migrations without starting the app |
-| `pnpm start` | Production server start |
-| `pnpm build:docs` | VitePress docs build |
-| `pnpm rescan` | Manual server rescan script |
-| `pnpm test` | Server and client Vitest suites |
+| App | `http://localhost:4141` |
+| API | `http://localhost:4140` |
+| Documentation | `http://localhost:4145` |
 
-## Default ports
+The app tries ports `4141` through `4144` if its preferred port is busy. The
+docs server also chooses another port when needed; check the terminal for the
+address. The app's development server forwards API and media requests to the
+backend, so open the app address to test the UI.
 
-| Service | Port |
+Starting the server applies pending database migrations and scans a new
+library. Existing libraries reuse their index. Read [Troubleshooting](./troubleshooting.md)
+if startup fails or storage is unavailable.
+
+## Find the code you need
+
+| Path | Contents |
 | --- | --- |
-| Vite client | prefers `4141`, with automatic fallback through `4144` |
-| API server | `4140` |
-| VitePress docs | prefers `4145`, with automatic fallback to the next free port |
+| `client/src/` | Vue components, views, stores, and API helpers |
+| `client/src/locales/` | Translated UI text |
+| `client/e2e/` | Playwright browser tests |
+| `server/src/` | API routes, scanning, media processing, and storage services |
+| `server/test/` | Server unit and integration tests |
+| `docs/` | This VitePress documentation site |
+| `scripts/` | Workspace commands and deployment scripts |
 
-## Dev proxy behavior
+[How It Works](./how-it-works.md) explains indexing and media handling.
+The [API reference](./api.md) documents requests, responses, and access rules.
 
-The Vite client proxies these paths to the backend:
+## Run one development server
 
-- `/api`
-- `/thumbnails`
-- `/previews`
+Use these commands from the repository root when you only need part of the
+workspace:
 
-That keeps the browser pointed at the Vite dev server while backend assets still
-come from Express.
+| Command | Starts |
+| --- | --- |
+| `pnpm dev:server` | API server |
+| `pnpm dev:client` | App development server |
+| `pnpm dev:docs` | Documentation preview |
 
-The Vite client automatically stays within the reserved `4141-4144` range. That
-lets it move off `4141` without stepping onto the backend or docs ports.
+UI work normally needs both the client and server. Documentation work only
+needs `pnpm dev:docs`.
 
-## Startup sequence
+## Refresh the development gallery
 
-At boot, the server process:
+After adding or moving test media, open **Settings → Scan & Library** and run
+**Scan for changes**. Gallery watching is off by default.
 
-1. runs Dbmate migrations for `gallery.sqlite`
-2. creates the Express app
-3. listens on `DEV_SERVER_PORT`
-4. asks the scanner whether startup should scan, stay idle, or block for rebuild
+To scan automatically during development, set `GALLERY_WATCH_ENABLED=true` in
+`.env` and restart the server. The watcher starts after an admin scan or
+rebuild. Directory additions and removals trigger a full scan; ordinary file
+changes use an incremental scan. Production does not start the watcher.
 
-If `DB_DIR` is unavailable, Foldergram keeps the existing fallback behavior:
-it skips Dbmate for that run and uses an in-memory SQLite database instead.
+Use a disposable gallery when testing scans, rebuilds, source removal, or file
+deletion. These actions can change indexed state or remove files.
 
-If the scanner decides startup should be blocked because the gallery root
-changed and relocation validation failed, Foldergram defers scanning until the
-user performs a rebuild.
+## Run tests and builds
 
-## Watcher behavior
-
-The chokidar watcher is development-only.
-
-Important detail:
-
-- it is not part of request handling
-- it is started by the admin scan and rebuild flows
-- it batches changes with a `700ms` debounce window
-
-Directory add/remove events force a full rescan. File-level changes are passed to
-the incremental scan path.
-
-## Tests
-
-The current automated tests are lightweight and focused on core invariants such as:
-
-- scanner fingerprint behavior
-- stable feed sort timestamp behavior
-- folder slug generation
-- derivative path generation
-- Windows-style path normalization
-- places, collections, trash, auth, and playback regressions across server and client behavior
-
-Run them with:
+Run server and client tests together:
 
 ```bash
 pnpm test
 ```
 
-## Schema migrations
-
-Foldergram keeps two schema references in sync:
-
-- `server/src/db/schema.ts` for the current readable schema snapshot
-- `server/db/migrations/*.sql` for ordered Dbmate migrations
-
-When you change the schema:
-
-- update `server/src/db/schema.ts`
-- add a new SQL migration under `server/db/migrations`
-- do not edit an already released migration; add a new one instead
-
-Use `pnpm migrate` to apply pending migrations without starting the app.
-
-## Client behavior worth knowing
-
-- theme selection is stored in `localStorage`
-- explicit locale selection is stored in `localStorage`
-- the saved app-language default is stored in the database and applies when no local browser override exists
-- video mute preference is stored in `localStorage`
-- the client disables previously registered service workers in development
-- the client registers `/sw.js` in production when the browser supports service workers
-
-## Client localization
-
-Foldergram's client locale files live in `client/src/locales/`.
-
-- `en.json` is the canonical locale tree for app-owned UI copy
-- `es.json` and `zh.json` are shipped locales and must stay key-aligned with `en.json`
-- `index.ts` resolves local overrides, saved app defaults, and browser locales, registers Vue I18n, and syncs `document.documentElement.lang`
-- the client Vitest suite validates locale key parity against `en.json`
-
-## Docs workflow
-
-The docs workspace is standard VitePress:
+To work on one area, use `pnpm test:server` or `pnpm test:client`. You can also
+run one test file, for example:
 
 ```bash
-pnpm dev:docs
-pnpm build:docs
+pnpm --filter @foldergram/server exec vitest run --config vitest.config.ts test/carousel-posts-feature.test.ts
+pnpm --filter @foldergram/client exec vitest run src/api/http.test.ts
 ```
 
-The deploy workflow in `.github/workflows/deploy-docs.yml`:
+Server integration tests use temporary galleries and databases. Follow those
+fixtures when adding tests that import server configuration or database code.
+Keep server tests serialized because they change process environment and
+module state. Immich tests use a fake server; they do not need a live instance.
+Media tests can be skipped when FFmpeg or FFprobe is unavailable, so check the
+test summary when verifying a media change.
 
-1. installs dependencies with `pnpm`
-2. runs `pnpm build:docs`
-3. publishes `./docs/.vitepress/dist`
+For UI, navigation, theme, or playback changes, run the browser suite too:
 
-## Production app behavior
+```bash
+pnpm --filter @foldergram/client exec playwright install chromium
+pnpm test:browser
+```
 
-In production mode, the Express app serves `client/dist` and falls back to the
-SPA entry for non-API routes. Thumbnails and previews continue to be served as
-static files from their configured directories.
+Playwright builds the client and starts a preview on `127.0.0.1:4173` with
+mocked APIs. It does not need a running backend or access to your gallery.
+Failure screenshots and traces are saved in `client/test-results/`. To use an
+existing Chromium installation, set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`.
 
-## Carousel verification
+Before submitting app code, run `pnpm test` and `pnpm build`. For documentation
+changes, run `pnpm build:docs` and check the links and examples you changed.
+There is no configured lint or formatting command.
 
-Focused coverage lives in `server/test/carousel-posts-feature.test.ts` and `server/test/migration-bootstrap.test.ts`. Fixtures should cover reserved and legacy discovery, natural ordering, mixed media, warnings, the 20-item cap, stable post identity, post-wide mutations, and migration metadata preservation. Run server/client tests plus app and documentation builds before shipping carousel changes.
+### Measure video streaming performance
+
+With FFmpeg and FFprobe installed, run the small benchmark:
+
+```bash
+pnpm --filter @foldergram/server exec tsx test/video-streaming-benchmark.ts --smoke
+```
+
+It creates a temporary gallery and generated videos. Omit `--smoke` for the
+larger workload of 50,000 photo records and 51 videos. Use
+`--output=/path/to/new-report.json` to save the results.
+
+## Change the database schema
+
+Update `server/src/db/schema.ts` and add a new, ordered Dbmate migration under
+`server/db/migrations/`. Never rewrite a released migration. Test a fresh
+database and an upgrade from the previous schema, including preservation of
+existing data.
+
+Use `pnpm migrate` to apply pending migrations to your development database
+without starting the app.
+
+## Change UI text
+
+Keep app-owned text in `client/src/locales/`. Add keys to `en.json` and keep
+`de.json`, `es.json`, and `zh.json` aligned. Use the existing i18n helpers in
+components, including for accessible labels. The client test suite checks
+locale key parity.
+
+Browser preferences, such as language, appearance, and video mute state, can
+persist between local sessions. Check both browser overrides and saved app
+defaults when testing preference changes. Development unregisters the production
+service worker to prevent it from serving stale app files.
+
+## Work on the documentation
+
+Edit the Markdown files under `docs/` and preview them with `pnpm dev:docs`.
+Run `pnpm build:docs` before submitting; the build checks internal links as well
+as generating the site.
+
+Write for the reader's task: explain what to configure or do, what result to
+expect, and any relevant limitations. Keep user guides focused on operating
+Foldergram. Use the API and architecture references for technical detail that
+helps integrations or code changes.

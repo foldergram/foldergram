@@ -1,3 +1,4 @@
+import { sourcesRouter } from './immich/routes.js';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -7,10 +8,10 @@ import { appConfig, repositoryRoot } from './config/env.js';
 import { requireApiAuthentication, requireMediaAuthentication } from './middleware/auth-protection.js';
 import { requireTrustedMutationRequest } from './middleware/csrf-protection.js';
 import { blockPublicDemoMutations } from './middleware/public-demo-mode.js';
+import { routeTimingMiddleware } from './middleware/route-timing.js';
 import { apiRouter } from './routes/api.js';
 import { authService } from './services/auth-service.js';
-import { lazyThumbnailsRouter, lazyPreviewsRouter } from './routes/lazy-derivatives.js';
-import { createProtectedStaticOptions } from './utils/media-response.js';
+import { cachedThumbnailsRouter, cachedPreviewsRouter, lazyThumbnailsRouter, lazyPreviewsRouter } from './routes/lazy-derivatives.js';
 
 export function applyApiNoStoreHeaders(response: Pick<express.Response, 'setHeader'>) {
   authService.setNoStoreHeaders(response as express.Response);
@@ -28,15 +29,15 @@ export function createApp() {
     app.use('/thumbnails', requireMediaAuthentication, lazyThumbnailsRouter);
     app.use('/previews', requireMediaAuthentication, lazyPreviewsRouter);
   } else {
-    app.use('/thumbnails', requireMediaAuthentication, express.static(appConfig.thumbnailsDir, createProtectedStaticOptions()));
-    app.use('/previews', requireMediaAuthentication, express.static(appConfig.previewsDir, createProtectedStaticOptions()));
+    app.use('/thumbnails', requireMediaAuthentication, cachedThumbnailsRouter);
+    app.use('/previews', requireMediaAuthentication, cachedPreviewsRouter);
   }
 
-  app.use('/api', (_request, response, next) => {
+  app.use('/api', routeTimingMiddleware, (_request, response, next) => {
     applyApiNoStoreHeaders(response);
     next();
   });
-  app.use('/api', blockPublicDemoMutations, requireTrustedMutationRequest, requireApiAuthentication, apiRouter);
+  app.use('/api', blockPublicDemoMutations, requireTrustedMutationRequest, requireApiAuthentication, sourcesRouter, apiRouter);
 
   if (appConfig.nodeEnv === 'production') {
     const clientDist = path.join(repositoryRoot, 'client', 'dist');
@@ -54,8 +55,13 @@ export function createApp() {
       return;
     }
 
+    if (error instanceof Error && 'status' in error && error.status === 416) {
+      response.status(416).end();
+      return;
+    }
+
     const message = error instanceof Error ? error.message : 'Unexpected server error';
-    response.status(400).json({ message });
+    response.status(error instanceof Error && 'status' in error && error.status === 409 ? 409 : 400).json({ message });
   });
 
   return app;

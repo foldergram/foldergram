@@ -1,8 +1,9 @@
 import { defineConfig, presetIcons, presetWind4 } from "unocss";
 import transformerDirectives from "@unocss/transformer-directives";
+import { icons as fluentIcons } from "@iconify-json/fluent";
 
 export default defineConfig({
-  presets: [presetWind4(), presetIcons()],
+  presets: [presetWind4(), presetIcons({ collections: { fluent: () => fluentIcons } })],
   transformers: [transformerDirectives()],
   safelist: [
     "i-fluent-home-16-filled",
@@ -28,21 +29,27 @@ export default defineConfig({
       accent: "var(--accent)",
       "accent-strong": "var(--accent-strong)",
       "accent-soft": "var(--accent-soft)",
+      "on-accent": "var(--on-accent)",
       bg: "var(--bg)",
       surface: "var(--surface)",
       "surface-alt": "var(--surface-alt)",
       "surface-hover": "var(--surface-hover)",
+      "sidebar-hover": "var(--sidebar-hover-background)",
       border: "var(--border)",
       text: "var(--text)",
       muted: "var(--muted)",
     },
-    breakpoints: {
+    breakpoint: {
       sm: "768px",
       md: "980px",
       lg: "1280px",
     },
   },
   shortcuts: [
+    [
+      "centered-page",
+      "mx-auto w-full max-w-[64rem] md:relative md:left-[calc(var(--desktop-content-compensation)*-1)] md:w-[calc(100%_+_var(--desktop-sidebar-width)_-_2_*_var(--desktop-sidebar-expanded-width))]",
+    ],
     // Card / panel surface
     [
       "card",
@@ -51,7 +58,7 @@ export default defineConfig({
     // Primary button
     [
       "btn-primary",
-      "inline-flex items-center justify-center gap-[0.45rem] px-[0.8rem] py-[0.5rem] min-h-[2.2rem] rounded-[0.6rem] bg-accent text-white text-[0.8rem] font-semibold cursor-pointer border border-transparent transition-all duration-150 hover:opacity-92 hover:-translate-y-px disabled:opacity-70 disabled:cursor-wait",
+      "inline-flex items-center justify-center gap-[0.45rem] px-[0.8rem] py-[0.5rem] min-h-[2.2rem] rounded-[0.6rem] bg-accent text-on-accent text-[0.8rem] font-semibold cursor-pointer border border-transparent transition-all duration-150 hover:opacity-92 hover:-translate-y-px disabled:opacity-70 disabled:cursor-wait",
     ],
     // Secondary/ghost button
     [
@@ -66,7 +73,7 @@ export default defineConfig({
     // Nav link/button in sidebar
     [
       "sidebar-item",
-      "flex items-center gap-4 min-h-[3rem] px-[0.75rem] py-[0.7rem] border-0 rounded-[1rem] color-inherit bg-transparent cursor-pointer transition-colors duration-150 hover:bg-white/8",
+      "flex items-center gap-4 min-h-[3rem] px-[0.75rem] py-[0.7rem] border-0 rounded-[1rem] color-inherit bg-transparent cursor-pointer transition-colors duration-150 hover:bg-sidebar-hover",
     ],
     // Avatar circle base
     [
