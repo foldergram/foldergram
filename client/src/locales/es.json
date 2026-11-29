@@ -131,6 +131,12 @@
     "description": "Administra las carpetas locales y las bibliotecas de Immich que aparecen en Foldergram.",
     "connect": "Conectar una fuente",
     "connectImmich": "Conectar Immich",
+    "immichImageQuality": {
+      "label": "Calidad de imagen en Inicio",
+      "standard": "Estándar (predeterminada)",
+      "high": "Alta calidad",
+      "description": "La alta calidad carga vistas previas de fotos fijas en Inicio y usa miniaturas cuando es necesario. Las vistas previas consumen más ancho de banda y espacio de caché."
+    },
     "syncNow": "Sincronizar ahora",
     "edit": "Editar",
     "local": {
@@ -453,6 +459,11 @@
         "enabledDescription": "El modo heredado está activo. Las carpetas carousels siguen siendo carpetas normales.",
         "disabledDescription": "El modo carrusel está activo. Cada hijo directo de AppFolder/carousels se convierte en una publicación."
       },
+      "allowDownloads": {
+        "label": "Mostrar botones de descarga",
+        "toggleLabel": "Alternar botones de descarga",
+        "description": "Mostrar botones para descargar imágenes y vídeos originales. Ocultar estos botones no bloquea el acceso a los archivos originales ni impide copiar el contenido multimedia."
+      },
       "excludedFolders": {
         "label": "Carpetas de origen excluidas",
         "description": "Omite carpetas coincidentes en cualquier lugar por nombre o por ruta relativa exacta bajo la raíz de la galería. Las rutas ocultas y el almacenamiento administrado por la app siguen excluyéndose automáticamente.",
@@ -503,11 +514,13 @@
         "reelsSaved": "Reels ahora se abre con {label}.",
         "folderOrderSaved": "Las carpetas de la app ahora se abren con {label}.",
         "nestedFolderTitleSaved": "Las carpetas anidadas de la app ahora usan {label}.",
+        "allowDownloadsSaved": "Se guardó la visibilidad de los botones de descarga.",
         "parts": {
           "appLanguage": "idioma de la app",
           "excludedFolders": "carpetas excluidas",
           "storiesFolderHandling": "comportamiento de las carpetas stories",
           "carouselsFolderHandling": "comportamiento de las carpetas de carrusel",
+          "allowDownloads": "botones de descarga",
           "homeFeedDefault": "predeterminado del feed de Inicio",
           "reelsFeedDefault": "predeterminado de Reels",
           "appFolderOrder": "orden de las carpetas de la app",

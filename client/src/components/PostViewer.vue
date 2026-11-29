@@ -494,8 +494,8 @@
             </button>
             <!-- Download original -->
             <a
+              v-if="appStore.allowDownloads && image?.originalDownloadsAllowed !== false"
               class="viewer__sidebar-action inline-flex items-center justify-center p-0 border-0 bg-transparent cursor-pointer text-text transition-[opacity,transform] duration-180 hover:opacity-72 hover:-translate-y-px"
-              v-if="image?.originalDownloadsAllowed !== false"
               :href="downloadOriginalMediaUrl"
               download
               :aria-label="t('post.viewer.downloadOriginalFile')"

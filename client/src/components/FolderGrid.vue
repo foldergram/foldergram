@@ -1,6 +1,7 @@
 <template>
   <section
     ref="gridElement"
+    class="min-w-0"
     :class="isJustified ? 'flex flex-wrap items-start gap-[4px]' : ['grid gap-[1px]', columns === 'three' ? 'grid-cols-3' : 'grid-cols-3 md:grid-cols-4']"
   >
     <RouterLink v-for="(item, index) in items" :key="item.id" custom :to="buildImageRoute(item.id, 'sourceKind' in item && item.sourceKind === 'immich')" v-slot="{ href, navigate }">

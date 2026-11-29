@@ -8,6 +8,7 @@ import path from 'node:path';
 import { isHeicFile, isHeicMimeType } from '../utils/image-utils.js';
 
 import {
+  ALLOW_DOWNLOADS_SETTING_KEY,
   APP_DEFAULT_LOCALE_SETTING_KEY,
   CAROUSELS_APPLIED_MODE_SETTING_KEY,
   CAROUSELS_MIGRATION_DECISION_SETTING_KEY,
@@ -255,6 +256,10 @@ function getTreatStoriesAsFolders(): boolean {
 
 function getTreatCarouselsAsFolders(): boolean {
   return parseTreatCarouselsAsFoldersSetting(appSettingsRepository.get(TREAT_CAROUSELS_AS_FOLDERS_SETTING_KEY));
+}
+
+function getAllowDownloads(): boolean {
+  return appSettingsRepository.get(ALLOW_DOWNLOADS_SETTING_KEY) !== 'false';
 }
 
 function getCustomExcludedFolders(): string[] {
@@ -2427,6 +2432,7 @@ export const galleryService = {
     const storiesMigration = getStoriesMigrationStatus();
     const treatCarouselsAsFolders = getTreatCarouselsAsFolders();
     const carouselsMigration = getCarouselsMigrationStatus();
+    const allowDownloads = getAllowDownloads();
     const indexedPosts = measureOperation('status.feed_count', () => (mediaIndexAvailable() ? imageRepository.countFeed() : 0));
     const indexedMediaAssets = measureOperation('status.media_assets_count', () =>
       mediaIndexAvailable() ? imageRepository.countVisibleMediaAssets() : 0
@@ -2462,7 +2468,8 @@ export const galleryService = {
         defaultFolderImageOrder,
         nestedFolderTitleFormat,
         treatStoriesAsFolders,
-        treatCarouselsAsFolders
+        treatCarouselsAsFolders,
+        allowDownloads
       },
       storiesMigration,
       carouselsMigration
@@ -2509,6 +2516,7 @@ export const galleryService = {
     const storiesMigration = getStoriesMigrationStatus();
     const treatCarouselsAsFolders = getTreatCarouselsAsFolders();
     const carouselsMigration = getCarouselsMigrationStatus();
+    const allowDownloads = getAllowDownloads();
     const excludedFolders = getExcludedFolderSettings();
 
     return measureOperation('admin_stats.construction', () => {
@@ -2550,7 +2558,8 @@ export const galleryService = {
           defaultFolderImageOrder,
           nestedFolderTitleFormat,
           treatStoriesAsFolders,
-          treatCarouselsAsFolders
+          treatCarouselsAsFolders,
+          allowDownloads
         },
         storiesMigration,
         carouselsMigration,
@@ -2788,5 +2797,10 @@ export const galleryService = {
 
   setCarouselsMigrationDecision(decision: 'restore' | 'carousels') {
     return this.setTreatCarouselsAsFolders(decision === 'restore');
+  },
+
+  setAllowDownloads(allowDownloads: boolean) {
+    appSettingsRepository.set(ALLOW_DOWNLOADS_SETTING_KEY, allowDownloads ? 'true' : 'false');
+    return this.getStats();
   }
 };

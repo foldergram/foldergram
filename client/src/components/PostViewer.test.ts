@@ -463,7 +463,7 @@ describe('PostViewer', () => {
     expect(setFolderCoverSpy).toHaveBeenCalledWith('animal-planet', 21);
   });
 
-  it('renders a download-original control beside the open-original action', () => {
+  it('applies download button visibility while preserving open-original and source restrictions', async () => {
     const wrapper = mount(PostViewer, {
       props: {
         image: createImageDetail(18, {
@@ -484,6 +484,17 @@ describe('PostViewer', () => {
     expect(downloadLink.attributes('title')).toBe('Download original file');
     expect(originalLink.attributes('href')).toBe('/api/originals/18');
     expect(originalLink.attributes('title')).toBe('Open original file');
+
+    useAppStore().$patch({ stats: { scan: { isScanning: false }, preferences: { allowDownloads: false } } });
+    await flushPromises();
+    expect(wrapper.find('a[aria-label="Download original file"]').exists()).toBe(false);
+    expect(wrapper.get('a[aria-label="Open original file"]').attributes('href')).toBe('/api/originals/18');
+
+    useAppStore().$patch({ stats: { scan: { isScanning: false }, preferences: { allowDownloads: true } } });
+    await flushPromises();
+    expect(wrapper.get('a[aria-label="Download original file"]').attributes('href')).toBe('/api/originals/18?download=1');
+    await wrapper.setProps({ image: { ...createImageDetail(18, { previousImageId: null, nextImageId: null }), originalDownloadsAllowed: false } });
+    expect(wrapper.find('a[aria-label="Download original file"]').exists()).toBe(false);
   });
 
   it('toggles video playback from stage clicks and shows the paused indicator', async () => {

@@ -260,12 +260,27 @@ In Docker or other production deployments, run a manual full scan after changing
 markers. See [How It Works](./how-it-works#excluding-a-subtree-with-nofoldergram)
 for stories, carousel posts, and restoration behavior.
 
+## Download button visibility
+
+In **Settings → General Settings**, use **Show download buttons** and then
+**Save changes** to show or hide the original-file download buttons in the Home
+feed, post viewer, Reels, and stories. The setting defaults to enabled and is
+stored in SQLite as `library.allow_downloads`. It needs no restart or scan;
+other open browsers pick it up when their app status refreshes. There is no
+environment override. Existing source restrictions still apply when it is on.
+
+This controls the buttons only. Hiding them does not block original-file URLs,
+the **Open original file** action, or originals used for viewing and playback.
+It does not prevent visitors from copying media. Folder-share permissions remain
+separate; this setting does not grant shares access to library originals. See
+[Security](./security.md#download-button-visibility).
+
 ## Settings sections
 
 The Settings sidebar is split into:
 
 - `Scan & Library` for manual scans, thumbnail rebuilds, and library-index rebuilds
-- `General Settings` for app language, Home/Reels defaults, default folder order, nested folder title format, stories and carousel folder modes, excluded folders, and save-and-scan notices tied to those app-wide rules
+- `General Settings` for app language, Home/Reels defaults, default folder order, nested folder title format, stories and carousel folder modes, download button visibility, excluded folders, and save-and-scan notices tied to those app-wide rules
 - `Places` for offline GeoNames preparation status and place-assignment rebuilds
 - `Security & Access` for admin, viewer, and public-mode controls
 - `System Status` for storage, index, and last-scan details
