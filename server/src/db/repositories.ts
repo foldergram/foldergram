@@ -2861,8 +2861,28 @@ export const imageRepository = {
 
   deleteById(id: number): boolean {
     if (isImmichSource(this.getById(id)?.source_id)) throw new Error('Immich media is read-only.');
+
+    // A folder can use the image as its avatar, and the foreign key on
+    // `folders.avatar_image_id` refuses the delete while that reference is
+    // there. The reference is cleared first, and the folder picks a new
+    // avatar once the image is gone.
+    const avatarFolderIds = (
+      database.prepare('SELECT id FROM folders WHERE avatar_image_id = ?').all(id) as Array<{ id: number }>
+    ).map((folder) => folder.id);
+
+    if (avatarFolderIds.length > 0) {
+      database
+        .prepare("UPDATE folders SET avatar_image_id = NULL, avatar_source = 'auto', updated_at = ? WHERE avatar_image_id = ?")
+        .run(nowIso(), id);
+    }
+
     const postRes = postRepository.deletePost(id);
     const result = database.prepare('DELETE FROM images WHERE id = ?').run(id);
+
+    for (const folderId of avatarFolderIds) {
+      folderRepository.syncAvatarSelection(folderId);
+    }
+
     return Number(result.changes ?? 0) > 0 || postRes !== undefined;
   },
 
