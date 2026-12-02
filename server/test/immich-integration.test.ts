@@ -137,6 +137,10 @@ describe.sequential('optional Immich sources', () => {
         base = `http://127.0.0.1:${(server.address() as any).port}`;
     });
     beforeEach(async () => {
+        // DatabaseManager stores its connection globally across module resets.
+        // Close the previous test's connection before replacing its SQLite files.
+        sources?.stopSources();
+        manager?.databaseManager.close();
         vi.resetModules();
         await fs.rm(temp, { recursive: true, force: true });
         await fs.mkdir(temp, { recursive: true });

@@ -152,13 +152,33 @@ require moving the database with it.
 
 ## Access protection configuration
 
-Shared-password protection is **not** configured in `.env`.
+Password protection can be enabled in Settings, or initialized once before HTTP startup using `INITIAL_ADMIN_PASSWORD` (or `INITIAL_ADMIN_PASSWORD_FILE` for a Docker secret):
 
-Instead:
+```dotenv
+INITIAL_ADMIN_PASSWORD=replace-with-a-strong-unique-password
+# Or use a Docker secret instead (never both):
+# INITIAL_ADMIN_PASSWORD_FILE=/run/secrets/foldergram_admin_password
+```
 
-- enable it from the Settings page
-- Foldergram stores the password hash and session metadata in SQLite `app_settings`
-- deleting or replacing the SQLite database resets the configured password protection state
+An unset or empty `INITIAL_ADMIN_PASSWORD` keeps existing passwordless behavior. A non-empty password must be 8–256 characters. The file option accepts a UTF-8 secret, with one trailing line ending removed. Both populated options together, an invalid password, unreadable secret, or failed initialization stop startup before HTTP listens. A configured password enables protection for new and existing passwordless installations, but never replaces an existing admin password. Foldergram stores only its salted hash and session metadata in SQLite `app_settings`, and passwords can be changed through Settings. Restarting or removing the variable does not change existing stored credentials. To intentionally disable password protection, first remove both variables, restart, then disable it in Settings. While either variable is configured, Settings refuses to disable protection so hosted deployments cannot accidentally become public. Protect your `.env` and deployment secrets from other users; for publicly hosted instances prefer the file option, and use HTTPS.
+
+Deleting or replacing the SQLite database resets stored credentials. Preserve persistent database storage across container upgrades. A database directory that cannot be prepared now prevents startup rather than opening an in-memory database; an empty but writable directory can still be treated as a new installation.
+
+For a Docker Compose named secret, create a UTF-8 file (for example `./secrets/admin_password`), restrict file access, and configure:
+
+```yaml
+services:
+  foldergram:
+    environment:
+      INITIAL_ADMIN_PASSWORD_FILE: /run/secrets/foldergram_admin_password
+    secrets:
+      - foldergram_admin_password
+secrets:
+  foldergram_admin_password:
+    file: ./secrets/admin_password
+```
+
+Merge these sections into your existing Compose file rather than replacing its other settings. The secret must be a regular file of at most 1024 bytes; one trailing LF or CRLF is accepted. Empty, unreadable, oversized or malformed secrets stop startup. If using `INITIAL_ADMIN_PASSWORD` directly in Compose, remember that `$` triggers Compose variable interpolation (use `$$` for a literal dollar sign in an inline value). Never commit the secret or put it in an image layer. A configured initial password is not required after initialization; if the secret is removed from the deployment environment, the saved password remains active.
 
 The built-in auth model is a small role-based password gate for one app
 instance, not a multi-user account system.
@@ -330,8 +350,10 @@ variable.
 - `DB_DIR`, `THUMBNAILS_DIR`, and `PREVIEWS_DIR` must be writable.
 - `<DATA_ROOT>/scan-errors` is created on demand and must be writable when skip mode produces scan reports.
 
-When `DB_DIR` cannot be created or written, Foldergram logs the reason, skips
-Dbmate for that process, and falls back to an in-memory SQLite database.
+When `DB_DIR` cannot be prepared, Foldergram refuses startup rather than
+running with an empty in-memory database. SQLite open/migration errors also
+prevent startup. A missing database file in a writable directory still creates
+a fresh installation, so preserve the original database and its volume mounts.
 
 Foldergram normalizes path separators so the same rules work with POSIX-style and
 Windows-style paths.

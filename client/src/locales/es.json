@@ -772,6 +772,7 @@
         "buttonLoading": "Desactivando...",
         "buttonIdle": "Desactivar contraseña de administrador",
         "signOut": "Cerrar sesión",
+        "initialPasswordConfigured": "Elimina la variable de entorno o la configuración del archivo secreto de la contraseña inicial de administrador y reinicia Foldergram antes de desactivar la protección.",
         "signOutError": "No se pudo cerrar la sesión.",
         "missingCurrent": "Introduce la contraseña actual para desactivar la protección.",
         "success": "La contraseña de administrador se ha desactivado.",

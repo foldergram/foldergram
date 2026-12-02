@@ -3,11 +3,13 @@ const AUTH_REQUIRED_HEADER = 'x-foldergram-auth-required';
 
 export class RequestError extends Error {
   readonly status: number;
+  readonly code?: string;
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, code?: string) {
     super(message);
     this.name = 'RequestError';
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -29,9 +31,11 @@ export async function requestJson<T>(input: RequestInfo | URL, init?: RequestIni
 
   if (!response.ok) {
     let message = `Request failed with status ${response.status}`;
+    let code: string | undefined;
 
     try {
-      const payload = (await response.json()) as { message?: string };
+      const payload = (await response.json()) as { message?: string; code?: string };
+      if (typeof payload.code === 'string') code = payload.code;
       if (payload.message) {
         message = payload.message;
       }
@@ -43,7 +47,7 @@ export async function requestJson<T>(input: RequestInfo | URL, init?: RequestIni
       return Promise.reject(error);
     }
 
-    const error = new RequestError(message, response.status);
+    const error = new RequestError(message, response.status, code);
     if (response.status === 401 && response.headers.get(AUTH_REQUIRED_HEADER) === '1' && typeof window !== 'undefined') {
       window.dispatchEvent(new Event(AUTH_REQUIRED_EVENT));
     }

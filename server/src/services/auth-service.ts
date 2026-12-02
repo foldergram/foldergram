@@ -160,14 +160,31 @@ function createStatus(role: AuthRole, authenticated: boolean, enabled: boolean, 
 }
 
 function loadAuthConfig(): AuthConfigSnapshot {
-  const adminPasswordHash = decodeBase64Url(appSettingsRepository.get(AUTH_PASSWORD_HASH_SETTING_KEY));
-  const adminPasswordSalt = decodeBase64Url(appSettingsRepository.get(AUTH_PASSWORD_SALT_SETTING_KEY));
+  const rawAdminHash = appSettingsRepository.get(AUTH_PASSWORD_HASH_SETTING_KEY);
+  const rawAdminSalt = appSettingsRepository.get(AUTH_PASSWORD_SALT_SETTING_KEY);
+  const rawSessionSecret = appSettingsRepository.get(AUTH_SESSION_SECRET_SETTING_KEY);
+  const rawSessionVersion = appSettingsRepository.get(AUTH_SESSION_VERSION_SETTING_KEY);
+  const adminPasswordHash = decodeBase64Url(rawAdminHash);
+  const adminPasswordSalt = decodeBase64Url(rawAdminSalt);
   const viewerPasswordHash = decodeBase64Url(appSettingsRepository.get(AUTH_VIEWER_PASSWORD_HASH_SETTING_KEY));
   const viewerPasswordSalt = decodeBase64Url(appSettingsRepository.get(AUTH_VIEWER_PASSWORD_SALT_SETTING_KEY));
-  const sessionSecret = decodeBase64Url(appSettingsRepository.get(AUTH_SESSION_SECRET_SETTING_KEY));
-  const sessionVersion = parseSessionVersion(appSettingsRepository.get(AUTH_SESSION_VERSION_SETTING_KEY));
-  const enabled = adminPasswordHash !== null && adminPasswordSalt !== null && sessionSecret !== null && sessionVersion > 0;
+  const sessionSecret = decodeBase64Url(rawSessionSecret);
+  const sessionVersion = parseSessionVersion(rawSessionVersion);
+  const enabled = adminPasswordHash?.length === PASSWORD_HASH_LENGTH && adminPasswordSalt?.length === 16 && sessionSecret?.length === 32 && sessionVersion > 0;
+  if (!enabled && [rawAdminHash, rawAdminSalt, rawSessionSecret, rawSessionVersion].some(value => value !== null)) {
+    throw new Error('Incomplete or invalid stored admin authentication state; refusing passwordless access.');
+  }
+  if (!enabled && [
+    appSettingsRepository.get(AUTH_VIEWER_ACCESS_MODE_SETTING_KEY),
+    appSettingsRepository.get(AUTH_VIEWER_PASSWORD_HASH_SETTING_KEY),
+    appSettingsRepository.get(AUTH_VIEWER_PASSWORD_SALT_SETTING_KEY)
+  ].some(value => value !== null)) {
+    throw new Error('Orphaned viewer authentication state; refusing passwordless access.');
+  }
   const rawViewerAccessMode = parseViewerAccessMode(appSettingsRepository.get(AUTH_VIEWER_ACCESS_MODE_SETTING_KEY));
+  if (enabled && rawViewerAccessMode === 'password' && (viewerPasswordHash?.length !== PASSWORD_HASH_LENGTH || viewerPasswordSalt?.length !== 16)) {
+    throw new Error('Incomplete or invalid stored viewer authentication state; refusing to start.');
+  }
   const viewerAccessMode =
     enabled && rawViewerAccessMode === 'password' && viewerPasswordHash !== null && viewerPasswordSalt !== null
       ? 'password'
@@ -320,6 +337,15 @@ function getRequestSessionRole(request: express.Request): SessionRole | null {
   return payload.sv === authConfig.sessionVersion ? payload.role : null;
 }
 
+export class InitialPasswordConfiguredError extends Error {
+  readonly code = 'INITIAL_PASSWORD_CONFIGURED';
+
+  constructor() {
+    super('Remove INITIAL_ADMIN_PASSWORD or INITIAL_ADMIN_PASSWORD_FILE and restart before disabling password protection.');
+    this.name = 'InitialPasswordConfiguredError';
+  }
+}
+
 export const authService = {
   refresh(): void {
     authConfig = loadAuthConfig();
@@ -419,16 +445,18 @@ export const authService = {
     const passwordHash = hashPassword(password, salt);
     const nextSessionVersion = Math.max(1, authConfig.sessionVersion + 1);
 
-    appSettingsRepository.set(AUTH_PASSWORD_HASH_SETTING_KEY, passwordHash.toString('base64url'));
-    appSettingsRepository.set(AUTH_PASSWORD_SALT_SETTING_KEY, salt.toString('base64url'));
+    appSettingsRepository.transaction(() => {
+      appSettingsRepository.set(AUTH_PASSWORD_HASH_SETTING_KEY, passwordHash.toString('base64url'));
+      appSettingsRepository.set(AUTH_PASSWORD_SALT_SETTING_KEY, salt.toString('base64url'));
 
-    if (!authConfig.enabled) {
-      appSettingsRepository.set(AUTH_VIEWER_ACCESS_MODE_SETTING_KEY, 'off');
-      appSettingsRepository.remove(AUTH_VIEWER_PASSWORD_HASH_SETTING_KEY);
-      appSettingsRepository.remove(AUTH_VIEWER_PASSWORD_SALT_SETTING_KEY);
-    }
+      if (!authConfig.enabled) {
+        appSettingsRepository.set(AUTH_VIEWER_ACCESS_MODE_SETTING_KEY, 'off');
+        appSettingsRepository.remove(AUTH_VIEWER_PASSWORD_HASH_SETTING_KEY);
+        appSettingsRepository.remove(AUTH_VIEWER_PASSWORD_SALT_SETTING_KEY);
+      }
 
-    storeSessionConfig(nextSessionVersion);
+      storeSessionConfig(nextSessionVersion);
+    });
 
     this.refresh();
     return createAuthenticatedStatus('admin');
@@ -439,39 +467,47 @@ export const authService = {
       throw new Error('Enable the admin password before configuring viewer access.');
     }
 
-    if (mode === 'password') {
-      if (!viewerPassword) {
-        throw new Error('Viewer password is required when viewer access mode is password.');
+    appSettingsRepository.transaction(() => {
+      if (mode === 'password') {
+        if (!viewerPassword) {
+          throw new Error('Viewer password is required when viewer access mode is password.');
+        }
+
+        if (this.verifyAdminPassword(viewerPassword)) {
+          throw new Error('Viewer password must be different from the admin password.');
+        }
+
+        const viewerSalt = randomBytes(16);
+        const viewerHash = hashPassword(viewerPassword, viewerSalt);
+        appSettingsRepository.set(AUTH_VIEWER_PASSWORD_HASH_SETTING_KEY, viewerHash.toString('base64url'));
+        appSettingsRepository.set(AUTH_VIEWER_PASSWORD_SALT_SETTING_KEY, viewerSalt.toString('base64url'));
+      } else {
+        appSettingsRepository.remove(AUTH_VIEWER_PASSWORD_HASH_SETTING_KEY);
+        appSettingsRepository.remove(AUTH_VIEWER_PASSWORD_SALT_SETTING_KEY);
       }
 
-      if (this.verifyAdminPassword(viewerPassword)) {
-        throw new Error('Viewer password must be different from the admin password.');
-      }
-
-      const viewerSalt = randomBytes(16);
-      const viewerHash = hashPassword(viewerPassword, viewerSalt);
-      appSettingsRepository.set(AUTH_VIEWER_PASSWORD_HASH_SETTING_KEY, viewerHash.toString('base64url'));
-      appSettingsRepository.set(AUTH_VIEWER_PASSWORD_SALT_SETTING_KEY, viewerSalt.toString('base64url'));
-    } else {
-      appSettingsRepository.remove(AUTH_VIEWER_PASSWORD_HASH_SETTING_KEY);
-      appSettingsRepository.remove(AUTH_VIEWER_PASSWORD_SALT_SETTING_KEY);
-    }
-
-    appSettingsRepository.set(AUTH_VIEWER_ACCESS_MODE_SETTING_KEY, mode);
-    storeSessionConfig(Math.max(1, authConfig.sessionVersion + 1));
+      appSettingsRepository.set(AUTH_VIEWER_ACCESS_MODE_SETTING_KEY, mode);
+      storeSessionConfig(Math.max(1, authConfig.sessionVersion + 1));
+    });
 
     this.refresh();
     return createAuthenticatedStatus('admin');
   },
 
   disable(): AuthStatus {
-    appSettingsRepository.remove(AUTH_PASSWORD_HASH_SETTING_KEY);
-    appSettingsRepository.remove(AUTH_PASSWORD_SALT_SETTING_KEY);
-    appSettingsRepository.remove(AUTH_SESSION_SECRET_SETTING_KEY);
-    appSettingsRepository.remove(AUTH_SESSION_VERSION_SETTING_KEY);
-    appSettingsRepository.remove(AUTH_VIEWER_ACCESS_MODE_SETTING_KEY);
-    appSettingsRepository.remove(AUTH_VIEWER_PASSWORD_HASH_SETTING_KEY);
-    appSettingsRepository.remove(AUTH_VIEWER_PASSWORD_SALT_SETTING_KEY);
+    if (appConfig.initialAdminPassword?.length || appConfig.initialAdminPasswordFile?.trim()) {
+      throw new InitialPasswordConfiguredError();
+    }
+
+    appSettingsRepository.transaction(() => {
+      appSettingsRepository.remove(AUTH_PASSWORD_HASH_SETTING_KEY);
+      appSettingsRepository.remove(AUTH_PASSWORD_SALT_SETTING_KEY);
+      appSettingsRepository.remove(AUTH_SESSION_SECRET_SETTING_KEY);
+      appSettingsRepository.remove(AUTH_SESSION_VERSION_SETTING_KEY);
+      appSettingsRepository.remove(AUTH_VIEWER_ACCESS_MODE_SETTING_KEY);
+      appSettingsRepository.remove(AUTH_VIEWER_PASSWORD_HASH_SETTING_KEY);
+      appSettingsRepository.remove(AUTH_VIEWER_PASSWORD_SALT_SETTING_KEY);
+    });
 
     this.refresh();
     return createStatus('admin', true, false, 'off');

@@ -772,6 +772,7 @@
         "buttonLoading": "关闭中...",
         "buttonIdle": "关闭管理员密码",
         "signOut": "退出登录",
+        "initialPasswordConfigured": "请移除初始管理员密码环境变量或密钥文件配置并重启 Foldergram，然后才能关闭密码保护。",
         "signOutError": "无法退出登录。",
         "missingCurrent": "请输入当前密码以关闭保护。",
         "success": "管理员密码已关闭。",

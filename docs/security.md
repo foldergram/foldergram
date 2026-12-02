@@ -20,7 +20,9 @@ access controls below apply to the library, generated media, and shared folders.
 
 ## Password protection
 
-Foldergram can optionally protect the library from the Settings page with:
+Foldergram can optionally protect the library from the Settings page or initialize an admin password before startup with `INITIAL_ADMIN_PASSWORD` or the Docker-secret-friendly `INITIAL_ADMIN_PASSWORD_FILE`. The two options are mutually exclusive. Existing credentials are never overwritten by a startup secret. Invalid credentials or secret loading failures prevent the server from listening. Removing the variable after initialization does not remove protection. While configured, it blocks disabling protection from Settings; remove it and restart first. See [Configuration](./configuration.md#access-protection-configuration) for examples.
+
+Foldergram protects the library with:
 
 - an `admin` password for full access
 - an optional separate `viewer` password for browse-only access
@@ -199,11 +201,15 @@ On startup, Foldergram checks:
 - previews directory
 - database directory
 
-If the database directory is unavailable, it falls back to an in-memory
-database. If the gallery or derivative directories are unavailable, the library
+If the database directory cannot be prepared, Foldergram refuses startup
+instead of serving a temporary database that could bypass stored password
+protection. If the gallery or derivative directories are unavailable, the library
 is marked unavailable and the UI receives explicit storage-state information.
 
-This is a resilience measure, not a security feature.
+A missing SQLite file in a writable directory still creates a fresh database;
+keep the database volume persistently mounted and backed up. An unrecoverable
+database startup error must be resolved by the operator before the application
+can serve requests.
 
 ## Rate limiting
 

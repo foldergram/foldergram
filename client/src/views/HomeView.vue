@@ -162,21 +162,23 @@
 
       <section
         v-else-if="showHomeSetupNotice"
-        class="home-layout__feed-width mx-auto w-full max-w-[29.375rem] grid gap-[0.85rem] px-5 py-5 mb-[1.1rem] border rounded-[1rem] shadow-[var(--shadow)]"
+        class="home-layout__feed-width mx-auto w-full max-w-[39.375rem] grid gap-4 px-6 py-7 sm:px-8 sm:py-9 mb-[1.1rem] border rounded-[1rem] shadow-[var(--shadow)]"
         :style="homeSetupNoticeStyle"
       >
         <span class="text-[0.75rem] font-bold tracking-[0.08em] uppercase" :class="homeSetupNoticeEyebrowClass">
           {{ homeSetupNoticeEyebrow }}
         </span>
-        <h2 class="m-0">{{ homeSetupNoticeTitle }}</h2>
-        <p class="m-0 text-muted">{{ homeSetupNoticeDescription }}</p>
-        <div class="flex items-center gap-4 max-sm:flex-col max-sm:items-start">
-          <RouterLink v-if="showConnectSource" class="btn-primary" :to="{ name: 'settings', hash: '#sources' }">{{ t('sources.connect') }}</RouterLink>
-          <button v-if="canManageLibrary" class="btn-ghost min-w-[11.5rem]" type="button" :disabled="homeScanDisabled" @click="runHomeScan">
+        <div class="grid gap-2">
+          <h2 class="m-0 text-[1.35rem] font-semibold">{{ homeSetupNoticeTitle }}</h2>
+          <p class="m-0 text-muted leading-relaxed">{{ homeSetupNoticeDescription }}</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-3 mt-2">
+          <RouterLink v-if="showConnectSource" class="btn-primary inline-flex items-center justify-center min-h-11 px-5" :to="{ name: 'settings', hash: '#sources' }">{{ t('sources.connect') }}</RouterLink>
+          <button v-if="canManageLibrary" class="btn-ghost inline-flex items-center justify-center min-h-11 px-5" type="button" :disabled="homeScanDisabled" @click="runHomeScan">
             {{ homeScanButtonLabel }}
           </button>
-          <p class="m-0 text-muted">{{ homeScanNote }}</p>
         </div>
+        <p class="m-0 text-sm text-muted leading-relaxed">{{ homeScanNote }}</p>
         <p
           v-if="homeScanError"
           class="m-0 px-4 py-[0.85rem] border border-[rgba(214,48,49,0.24)] rounded-[0.9rem] text-[#c0392b] bg-[rgba(214,48,49,0.08)]"

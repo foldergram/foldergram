@@ -4208,6 +4208,18 @@ export const appSettingsRepository = {
     }
   },
 
+  transaction<T>(operation: () => T): T {
+    database.exec('BEGIN IMMEDIATE');
+    try {
+      const result = operation();
+      database.exec('COMMIT');
+      return result;
+    } catch (error) {
+      database.exec('ROLLBACK');
+      throw error;
+    }
+  },
+
   remove(key: string): void {
     database.prepare('DELETE FROM app_settings WHERE key = ?').run(key);
   }

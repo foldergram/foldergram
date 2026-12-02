@@ -21,6 +21,8 @@ import { createServer } from "node:http";
 
 import { appConfig } from "./config/env.js";
 import { createApp } from "./app.js";
+import { authService } from "./services/auth-service.js";
+import { initializeAdminPassword } from "./services/initial-admin-password.js";
 import { databaseManager } from "./db/database.js";
 import { collectionRepository, scanRunRepository } from "./db/repositories.js";
 import { log } from "./services/log-service.js";
@@ -53,6 +55,7 @@ function logServerReady(): void {
 }
 
 async function bootstrap(): Promise<void> {
+  initializeAdminPassword(authService, appConfig.initialAdminPassword, appConfig.initialAdminPasswordFile);
   try {
     await permanentDeletionService.recoverPendingDeletions();
   } catch (error) {
