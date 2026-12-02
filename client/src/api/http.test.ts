@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { requestJson } from './http';
+import { RequestError, requestJson } from './http';
 
 describe('requestJson', () => {
   afterEach(() => {
@@ -24,6 +24,20 @@ describe('requestJson', () => {
         credentials: 'same-origin'
       })
     );
+  });
+
+  it('retains a stable server error code for localized handling', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: false,
+      status: 409,
+      json: async () => ({ code: 'INITIAL_PASSWORD_CONFIGURED', message: 'Deployment restriction' }),
+      headers: new Headers()
+    }));
+    await expect(requestJson('/api/auth/password', { method: 'DELETE' })).rejects.toMatchObject({
+      status: 409,
+      code: 'INITIAL_PASSWORD_CONFIGURED',
+      message: 'Deployment restriction'
+    } satisfies Partial<RequestError>);
   });
 
   it('preserves an explicit cache mode when one is provided', async () => {

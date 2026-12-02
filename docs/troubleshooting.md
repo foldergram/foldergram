@@ -28,10 +28,11 @@ use delete actions that remove originals from the gallery.
 
 ## The database keeps resetting
 
-If `DB_DIR` is unavailable, Foldergram falls back to an in-memory SQLite
-database. That means indexed state disappears when the process stops.
-
-Fix the configured database directory first.
+If `DB_DIR` cannot be created or accessed, Foldergram refuses startup rather
+than opening a temporary database and potentially disabling existing access
+protection. Check the database volume, permissions, and logs before restarting.
+A missing database file in an otherwise writable directory is treated as a
+fresh installation; keep persistent SQLite backups and volume mounts intact.
 
 ## Folders load but images or videos report permission denied
 

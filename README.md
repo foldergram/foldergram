@@ -54,7 +54,7 @@ Connect your Immich folders and albums to enjoy Foldergram's browsing experience
 - Settings split into `General Settings` for Home/Reels defaults, language selection, stories and carousel folder modes, and excluded folders, plus `Scan & Library` for scan and rebuild actions.
 - Phase-aware scan progress for first indexing, derivative migration, and rebuilds.
 - A web app manifest plus production service worker registration.
-- A debounced filesystem watcher in development mode only.
+- An optional debounced filesystem watcher in development mode, disabled by default.
 - No multi-user accounts, cloud uploads, comments, messaging, or notifications. Local sources need no remote APIs; the optional [Immich integration](docs/immich.md) synchronizes remote metadata and fetches media through its read-only API.
 
 ## How It Works
@@ -92,6 +92,12 @@ previews** and review the estimate before you confirm. Immich playback works as
 before. [See how to switch existing videos](docs/media-processing.md#switch-existing-local-videos-to-streaming).
 
 ## Installation
+
+### One-click hosting with InstaPods
+
+Prefer a hosted setup? You can deploy Foldergram directly on InstaPods.
+
+[![Deploy on InstaPods](https://instapods.com/deploy-button.svg)](https://app.instapods.com/dashboard/pods/create?app=foldergram&ref=foldergram)
 
 ### 🐳 The Easy Way (Docker - Recommended)
 
@@ -274,8 +280,11 @@ demand and must be writable when skip mode produces scan reports.
 | `DERIVATIVE_MODE`             | `eager`             | Generate derivatives during scans or lazily on first request.             |
 | `LOG_VERBOSE`                 | `0`                 | Truthy values are `1`, `true`, `yes`, and `on`.                           |
 | `SCAN_MEDIA_ERROR_MODE`       | `skip`              | Use `skip` to report supported-media failures and continue, or `fail`.    |
+| `GALLERY_WATCH_ENABLED`       | `false`             | Opt in to automatic gallery scans in development after a manual scan or rebuild. Production never watches. |
 | `SCAN_DISCOVERY_CONCURRENCY`  | `4`                 | Folder discovery concurrency.                                             |
 | `SCAN_DERIVATIVE_CONCURRENCY` | `4`                 | Derivative generation concurrency.                                        |
+| `INITIAL_ADMIN_PASSWORD`     | empty               | Optional first-time admin password; never replaces a saved password.     |
+| `INITIAL_ADMIN_PASSWORD_FILE` | empty               | Optional path to a Docker secret containing the initial admin password.  |
 | `PUBLIC_DEMO_MODE`            | `0`                 | Blocks library changes in public demos and allows video playback.        |
 | `CSRF_TRUSTED_ORIGINS`        | empty               | Comma-separated extra browser origins allowed for mutating API requests.  |
 
@@ -294,6 +303,8 @@ image.
 For the default Docker Compose setup, runtime variables are defined in
 [`docker-compose.yml`](docker-compose.yml). The source-install `.env` file is
 not read directly by the container.
+
+To protect a new Docker or managed-hosting installation before HTTP startup, set `INITIAL_ADMIN_PASSWORD` in the container environment, or use `INITIAL_ADMIN_PASSWORD_FILE` with a mounted Docker secret. Never set both. The password is hashed and stored in SQLite; subsequent restarts do not overwrite a password changed in Settings. Empty or absent values preserve passwordless installs, while invalid configured values stop startup. Disabling protection in Settings is blocked while either initial-password option remains configured. Remove it and restart before deliberately disabling protection. See [Configuration](docs/configuration.md#access-protection-configuration) for a complete Docker Compose named-secret example and [Security](docs/security.md#password-protection) for details.
 
 ### Excluded Folders
 
@@ -331,6 +342,7 @@ derivatives follow the usual retention and cleanup rules.
 - `DERIVATIVE_MODE=eager` generates thumbnails and any required previews during scans.
 - `DERIVATIVE_MODE=lazy` generates those files when first requested and saves them for later.
 - `SCAN_MEDIA_ERROR_MODE=skip` reports supported image and video processing failures, skips those files, and lets the scan finish as `completed_with_errors`.
+- Directory read failures below a source root also preserve the skipped subtree's index and let readable sibling folders finish indexing and generating derivatives. Source-root read failures still stop the scan.
 - `SCAN_MEDIA_ERROR_MODE=fail` preserves fail-fast behavior for those same scan-time media errors.
 - When a scan records skipped media failures, Foldergram stores a short sample in SQLite, writes the full per-run report under `<DATA_ROOT>/scan-errors/`, and shows that report path in the admin Settings view.
 

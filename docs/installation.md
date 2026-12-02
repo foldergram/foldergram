@@ -5,6 +5,12 @@ description: Installation details, runtime expectations, and production build co
 
 # Installation
 
+## One-click hosting with InstaPods
+
+If you'd rather use managed hosting, InstaPods offers a one-click deployment option.
+
+[![Deploy on InstaPods](https://instapods.com/deploy-button.svg)](https://app.instapods.com/dashboard/pods/create?app=foldergram&ref=foldergram)
+
 ## Recommended: Docker Compose
 
 For most people, Docker Compose is the best way to install Foldergram.
@@ -247,8 +253,9 @@ scanning and may require a rebuild. See
 [Gallery root changes](./configuration.md#gallery-root-changes) before moving
 an existing library.
 
-If the configured database directory is unavailable, Foldergram falls back to an
-in-memory SQLite database. If the gallery, thumbnails, or previews directories
+If the configured database directory is unavailable, Foldergram refuses startup
+instead of opening a temporary, unprotected in-memory database. Check the
+persistent storage mount, permissions, and server logs before restarting. If the gallery, thumbnails, or previews directories
 are unavailable, the library is reported as unavailable instead of serving stale
 filesystem assumptions.
 

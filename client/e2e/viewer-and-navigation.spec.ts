@@ -197,7 +197,8 @@ for (const theme of ['light', 'dark'] as const) {
 
 for (const preference of [
   { key: 'foldergram-show-suggested-folders-on-desktop', label: 'Show suggested folders on desktop', initial: true },
-  { key: 'foldergram-fit-tall-media-to-screen', label: 'Fit tall media to screen', initial: false }
+  { key: 'foldergram-fit-tall-media-to-screen', label: 'Fit tall media to screen', initial: false },
+  { key: 'foldergram-justified-album-grid', label: 'Justified album grid', initial: false }
 ]) {
   test(`display preferences explain blocked storage and recover for ${preference.label}`, async ({ page }) => {
     await mockGallery(page);
@@ -225,6 +226,161 @@ for (const preference of [
     await expect(dialog.getByRole('status')).toHaveText('Saved in this browser.');
   });
 }
+
+for (const width of [390, 1280]) {
+  test(`optional justified album grid preserves aspect ratios at ${width}px`, async ({ page }) => {
+    await mockGallery(page, 'light');
+    await page.setViewportSize({ width, height: 720 });
+    const dimensions = [[6000, 1000], [1500, 1000], [1000, 1500], [1000, 1000], [1600, 900], [800, 1000]];
+    const palette = [['#a8ccd4', '#527d93'], ['#f2cda1', '#b55b42'], ['#d8d9b5', '#56765e'], ['#bfcbe3', '#52618e'], ['#f3c8b9', '#9c6471'], ['#b8d9cf', '#42837b']];
+    const images = dimensions.map(([w, h], index) => ({
+      ...panorama, id: index + 1, filename: `fixture-${index + 1}.jpg`, width: w, height: h,
+      thumbnailUrl: `/thumbnails/fixture-${index + 1}.svg`, previewUrl: `/previews/fixture-${index + 1}.svg`
+    }));
+    await page.route(/\/api\/folders\/panoramas\/images(?:\?|$)/, route => route.fulfill({
+      json: { items: images, page: 1, limit: 24, total: images.length, hasMore: false, folder: { ...folder, imageCount: images.length } }
+    }));
+    await page.route(/\/(?:thumbnails|previews)\/fixture-\d+\.svg$/, route => {
+      const index = Number(new URL(route.request().url()).pathname.match(/fixture-(\d+)/)![1]) - 1;
+      const [w, h] = dimensions[index];
+      const [sky, mountain] = palette[index];
+      return route.fulfill({ contentType: 'image/svg+xml', body: `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 300 200" preserveAspectRatio="none"><rect width="300" height="200" fill="${sky}"/><circle cx="${50 + index * 35}" cy="50" r="22" fill="#fff2d2"/><path d="M0 155L74 73 132 139 196 56 300 155V200H0Z" fill="${mountain}"/><path d="M0 175Q70 145 150 180T300 160V200H0Z" fill="#243746" opacity=".65"/></svg>` });
+    });
+    await page.goto('/f/panoramas');
+    const tile = page.locator('main a[href="/post/1"]').last();
+    const tiles = images.map(item => page.locator(`main a[href="/post/${item.id}"]`).last());
+    for (const [index, link] of tiles.entries()) {
+      await link.scrollIntoViewIfNeeded();
+      await expect(link.locator('img')).toHaveAttribute('data-loaded', 'true');
+      await expect(link.locator('img')).toHaveAttribute('alt', images[index].filename);
+    }
+    await expect(tile).toBeVisible();
+    await expect.poll(async () => {
+      const box = (await tile.boundingBox())!;
+      return box.width / box.height;
+    }).toBeCloseTo(3 / 4, 1);
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.screenshot({ path: test.info().outputPath('album-standard.png'), fullPage: true });
+
+    let dialog = await openDisplayPreferences(page);
+    const toggle = dialog.getByRole('switch', { name: 'Justified album grid', exact: true });
+    await expect(toggle).toHaveAttribute('aria-checked', 'false');
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-checked', 'true');
+    await dialog.screenshot({ path: test.info().outputPath('album-display-preferences.png') });
+    await dialog.getByRole('button', { name: 'Done', exact: true }).click();
+    for (const [index, link] of tiles.entries()) {
+      const [w, h] = dimensions[index];
+      await expect.poll(async () => {
+        const box = (await link.boundingBox())!;
+        return box.width / box.height;
+      }).toBeCloseTo(w / h, 1);
+    }
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.screenshot({ path: test.info().outputPath('album-justified.png'), fullPage: true });
+    await page.reload();
+    await expect.poll(async () => {
+      const box = (await tile.boundingBox())!;
+      return box.width / box.height;
+    }).toBeCloseTo(6, 1);
+
+    dialog = await openDisplayPreferences(page);
+    await dialog.getByRole('switch', { name: 'Justified album grid', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Done', exact: true }).click();
+    await expect.poll(async () => {
+      const box = (await tile.boundingBox())!;
+      return box.width / box.height;
+    }).toBeCloseTo(3 / 4, 1);
+  });
+}
+
+for (const view of ['album', 'shared folder'] as const) {
+  test(`justified ${view} grid shrinks with its container after a viewport resize`, async ({ page }) => {
+    await mockGallery(page, 'light');
+    await page.addInitScript(() => localStorage.setItem('foldergram-justified-album-grid', 'true'));
+    await page.setViewportSize({ width: 1440, height: 720 });
+
+    if (view === 'shared folder') {
+      await page.route('**/api/share/folders/panoramas/access', route => route.fulfill({
+        json: { exists: true, granted: true, hasPassword: false, publicAccess: true }
+      }));
+      await page.route('**/api/share/folders/panoramas/images?*', route => route.fulfill({
+        json: { items: [panorama], folder, page: 1, limit: 24, total: 1, hasMore: false }
+      }));
+    }
+
+    await page.goto(view === 'album' ? '/f/panoramas' : '/share/panoramas');
+    const href = view === 'album' ? '/post/1' : '/share/panoramas/posts/1';
+    const tile = page.locator(`main a[href="${href}"]`).last();
+    await expect(tile.locator('img')).toHaveAttribute('data-loaded', 'true');
+    await expect.poll(async () => {
+      const box = (await tile.boundingBox())!;
+      return box.width / box.height;
+    }).toBeCloseTo(6, 1);
+    const initialWidth = (await tile.boundingBox())!.width;
+    expect(initialWidth).toBeGreaterThan(768);
+
+    // Resize the existing page: loading at the smaller width does not expose the regression.
+    await page.setViewportSize({ width: 768, height: 720 });
+    await expect.poll(async () => (await tile.boundingBox())!.width).toBeLessThan(initialWidth - 100);
+    await expect.poll(() => tile.evaluate(element => {
+      const tileBox = element.getBoundingClientRect();
+      const gridBox = element.parentElement!.getBoundingClientRect();
+      const main = element.closest('main')!;
+      const mainBox = main.getBoundingClientRect();
+      const style = getComputedStyle(main);
+      const left = mainBox.left + parseFloat(style.paddingLeft);
+      const right = mainBox.right - parseFloat(style.paddingRight);
+      return {
+        // The album shell clips overflow, so document scrollWidth alone is insufficient.
+        gridFitsMain: gridBox.left >= left - 1 && gridBox.right <= right + 1,
+        tileFitsGrid: tileBox.left >= gridBox.left - 1 && tileBox.right <= gridBox.right + 1,
+        tileFitsViewport: tileBox.left >= -1 && tileBox.right <= document.documentElement.clientWidth + 1,
+        pageFitsViewport: document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1
+      };
+    })).toEqual({ gridFitsMain: true, tileFitsGrid: true, tileFitsViewport: true, pageFitsViewport: true });
+    await expect.poll(async () => {
+      const box = (await tile.boundingBox())!;
+      return box.width / box.height;
+    }).toBeCloseTo(6, 1);
+    await page.screenshot({ path: test.info().outputPath('justified-resized.png'), fullPage: true });
+
+    await page.setViewportSize({ width: 1440, height: 720 });
+    await expect.poll(async () => (await tile.boundingBox())!.width).toBeCloseTo(initialWidth, 0);
+  });
+}
+
+test('Immich Home still photos use the configured quality and fall back on failed previews', async ({ page }) => {
+  await mockGallery(page);
+  let quality: 'standard' | 'high' = 'standard';
+  let failPreview = false;
+  let previewRequests = 0;
+  await page.route('**/api/feed?*', route => route.fulfill({
+    json: { items: [{ ...panorama, sourceKind: 'immich', homeFeedImageQuality: quality }], page: 1, limit: 24, total: 1, hasMore: false }
+  }));
+  await page.route('**/previews/panorama.svg', route => {
+    previewRequests++;
+    return failPreview ? route.fulfill({ status: 503 }) : route.fallback();
+  });
+  const photo = page.locator('main article img[alt="panorama.jpg"]');
+  await page.goto('/');
+  await expect(photo).toHaveAttribute('src', '/thumbnails/panorama.svg');
+  await expect(photo).toHaveAttribute('data-loaded', 'true');
+  expect(previewRequests).toBe(0);
+
+  quality = 'high';
+  await page.reload();
+  await expect(photo).toHaveAttribute('src', '/previews/panorama.svg');
+  await expect(photo).toHaveAttribute('data-loaded', 'true');
+  expect(previewRequests).toBeGreaterThan(0);
+
+  failPreview = true;
+  const beforeFailure = previewRequests;
+  await page.reload();
+  await expect(photo).toHaveAttribute('src', '/thumbnails/panorama.svg');
+  await expect(photo).toHaveAttribute('data-loaded', 'true');
+  expect(previewRequests).toBeGreaterThan(beforeFailure);
+});
 
 test('browser themes explain failed writes and failed resets without changing instance settings', async ({ page }) => {
   await mockGallery(page);
@@ -279,6 +435,71 @@ test('suggested folders is absent from General Settings and available in More fo
   await dialog.getByRole('button', { name: 'Done', exact: true }).click();
   await expect(page).toHaveURL('/settings#general');
 });
+
+for (const theme of ['light', 'dark'] as const) {
+  for (const width of [1280, 390]) {
+    test(`download buttons save explicitly and stay hidden at ${width}px in ${theme} mode`, async ({ page }) => {
+      await mockGallery(page, theme);
+      await page.setViewportSize({ width, height: 800 });
+      await page.route('**/api/auth/status', route => route.fulfill({ json: adminAuthStatus }));
+      const preferences = {
+        defaultLocale: 'en', defaultHomeFeedMode: 'recent', defaultReelsFeedMode: 'random',
+        defaultFolderImageOrder: 'newest', nestedFolderTitleFormat: 'folder',
+        treatStoriesAsFolders: false, treatCarouselsAsFolders: false, allowDownloads: true
+      };
+      const stats = {
+        folders: 1, indexedImages: 1, indexedVideos: 0,
+        scan: { isScanning: false, lastCompletedScan: { id: 1 } },
+        storage: { available: true, reason: null },
+        libraryIndex: { rebuildRequired: false, reason: null, ignoredRootMediaCount: 0 },
+        preferences,
+        storiesMigration: { decisionPending: false },
+        carouselsMigration: { decisionPending: false, reconciliationPending: false },
+        excludedFolders: { customExcludedFolders: [], envExcludedFolders: [], effectiveExcludedFolders: [] }
+      };
+      await page.route('**/api/status', route => route.fulfill({ json: stats }));
+      await page.route('**/api/admin/stats', route => route.fulfill({ json: stats }));
+      await page.route('**/api/places/status', route => route.fulfill({ json: { prepared: false } }));
+      const writes: string[] = [];
+      await page.route('**/api/admin/settings/**', async route => {
+        const request = route.request();
+        const pathname = new URL(request.url()).pathname;
+        writes.push(pathname);
+        expect(request.method()).toBe('PUT');
+        expect(request.headers()['x-foldergram-intent']).toBe('1');
+        expect(pathname).toBe('/api/admin/settings/allow-downloads');
+        expect(request.postDataJSON()).toEqual({ allowDownloads: false });
+        preferences.allowDownloads = false;
+        await route.fulfill({ json: stats });
+      });
+
+      await page.goto('/settings#general');
+      const toggle = page.getByRole('switch', { name: 'Toggle download buttons', exact: true });
+      await expect(toggle).toHaveAttribute('aria-checked', 'true');
+      await toggle.press('Space');
+      await expect(toggle).toHaveAttribute('aria-checked', 'false');
+      await expect(page.getByRole('button', { name: 'Save changes', exact: true })).toBeEnabled();
+      expect(writes).toEqual([]);
+      await toggle.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: test.info().outputPath(`download-buttons-${width}-${theme}.png`) });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await page.getByRole('button', { name: 'Save changes', exact: true }).click();
+      await expect(page.getByText('Download button visibility was saved.', { exact: true })).toBeVisible();
+      expect(writes).toEqual(['/api/admin/settings/allow-downloads']);
+
+      await page.reload();
+      await expect(toggle).toHaveAttribute('aria-checked', 'false');
+      await page.goto('/');
+      await expect(page.locator('main article').first()).toBeVisible();
+      await expect(page.getByRole('link', { name: 'Download original file', exact: true })).toHaveCount(0);
+      await expect(page.getByRole('link', { name: 'Open original file', exact: true })).toHaveAttribute('href', '/api/originals/1');
+      await page.goto('/post/1');
+      await expect(page.locator('.viewer')).toBeVisible();
+      await expect(page.getByRole('link', { name: 'Download original file', exact: true })).toHaveCount(0);
+      await expect(page.getByRole('link', { name: 'Open original file', exact: true })).toHaveAttribute('href', '/api/originals/1');
+    });
+  }
+}
 
 async function mockPortraitFeed(page: Page, width = 600, height = 3000) {
   const clip = Buffer.from(await readFile(new URL('./fixtures/tall-feed-video.mp4.base64', import.meta.url), 'utf8'), 'base64');
@@ -2031,6 +2252,9 @@ for (const browseA of [false, true]) {
     expect(keyB).not.toBe(keyA);
     await expect.poll(() => deck.locator('.reel-deck__panel').evaluateAll(panels =>
       panels.map(panel => Number(panel.getAttribute('data-reel-id'))))).toEqual([8, 101, 102, 103, 104, 105, 106]);
+    const retainedVideo = deck.locator('[data-reel-id="8"] video');
+    await expect.poll(() => retainedVideo.evaluate((video: HTMLVideoElement) => video.readyState)).toBeGreaterThanOrEqual(3);
+    const retainedHandle = await retainedVideo.elementHandle();
     const bSeed = requests.at(-1)!.seed;
     expect(bSeed).not.toBe(seedA);
     await page.evaluate(() => history.go(-3));
@@ -2039,6 +2263,18 @@ for (const browseA of [false, true]) {
     await expect.poll(() => deck.locator('.reel-deck__panel').evaluateAll(panels =>
       panels.map(panel => Number(panel.getAttribute('data-reel-id'))))).toEqual(aIds);
     await expect(deck.locator('.reel-player-card__surface[role="button"]')).toHaveCount(1);
+    if (!browseA) {
+      expect(await retainedVideo.evaluate((video, retained) => video === retained, retainedHandle)).toBe(true);
+      await expect.poll(() => retainedVideo.evaluate((video: HTMLVideoElement) => !video.paused)).toBe(true);
+    }
+    await expect(reelLoading(page)).toHaveCount(0);
+    const activeSurface = deck.locator('.reel-player-card__surface[role="button"]');
+    const activeVideo = activeSurface.locator('video');
+    await expect(activeSurface.locator('media-player')).toHaveAttribute('data-playing', '');
+    await activeSurface.click({ position: { x: 100, y: 100 } });
+    await expect.poll(() => activeVideo.evaluate((video: HTMLVideoElement) => video.paused)).toBe(true);
+    await activeSurface.click({ position: { x: 100, y: 100 } });
+    await expect.poll(() => activeVideo.evaluate((video: HTMLVideoElement) => !video.paused)).toBe(true);
     // Cursor continuity after restoration must still use A's seed.
     const requestCount = requests.length;
     for (const id of (browseA ? [2, 3, 4, 5, 6] : [1, 2, 3, 4, 5, 6])) {
@@ -2703,3 +2939,193 @@ for (const folderCount of [1500, 5000, 10000]) {
     expect(requests.every(url => Number(url.searchParams.get('limit')) <= 50)).toBe(true);
   });
 }
+
+// Use actual media responses: player events alone miss provider/source failures.
+const reelLoading = (page: Page) => page.locator('.reels-view__skeleton, .reel-skeleton[role="status"]');
+const deferred = () => {
+  let resolve!: () => void;
+  const promise = new Promise<void>(done => { resolve = done; });
+  return { promise, resolve };
+};
+
+for (const viewport of [{ width: 1440, height: 900 }, { width: 1080, height: 1778 }, { width: 390, height: 844 }]) {
+  for (const home of [false, true]) {
+    test(`Reel loading matches the actual stage at ${viewport.width}×${viewport.height}, home=${home}`, async ({ page }) => {
+      await mockGallery(page, 'dark');
+      await page.setViewportSize(viewport);
+      const clip = await readFile(new URL('./fixtures/feed-video.mp4', import.meta.url));
+      await page.route('**/previews/home.mp4', route => route.fulfill({ contentType: 'video/mp4', body: clip }));
+      for (const [width, height] of [[1080, 1920], [1080, 1080], [1920, 1080]]) {
+        const mediaGate = deferred();
+        const requested = deferred();
+        const item = { ...panorama, id: 8, mediaType: 'video', filename: 'reel-8.mp4', width, height,
+          previewUrl: `/previews/loading-${width}-${height}.mp4` };
+        await page.route(`**${item.previewUrl}`, async route => {
+          requested.resolve();
+          await mediaGate.promise;
+          await route.fulfill({ contentType: 'video/mp4', body: clip });
+        });
+        await page.route('**/api/reels?*', route => route.fulfill({ json: {
+          items: [item], page: 1, limit: 6, total: 1, hasMore: false
+        } }));
+        await page.route('**/api/feed?*', route => route.fulfill({ json: {
+          items: [{ ...item, previewUrl: '/previews/home.mp4' }], page: 1, limit: 24, total: 1, hasMore: false
+        } }));
+        try {
+          if (home) {
+            await page.goto('/');
+            const opener = page.locator('.feed-card__video-shell[role="button"]').first();
+            await expect(opener).toBeVisible();
+            await opener.click({ position: { x: 100, y: 120 } });
+          } else await page.goto('/reels/8');
+          await requested.promise;
+          const stage = page.locator('[data-reel-id="8"] .reel-player-card__stage');
+          await expect(stage).toBeVisible();
+          await expect(reelLoading(page)).toHaveCount(1);
+          const skeleton = page.locator('.reels-view__skeleton-stage, .reel-skeleton').first();
+          const before = (await skeleton.boundingBox())!;
+          const player = (await stage.boundingBox())!;
+          for (const key of ['x', 'y', 'width', 'height'] as const) {
+            expect(Math.abs(before[key] - player[key]), `${key}: skeleton must cover the actual stage`).toBeLessThan(1);
+          }
+          const motion = await skeleton.evaluate(element => ({
+            background: getComputedStyle(element).backgroundImage,
+            animation: getComputedStyle(element).animationName
+          }));
+          expect(motion).toEqual({ background: 'none', animation: 'none' });
+          await expect(skeleton.locator('.reel-skeleton__avatar')).toHaveCSS('animation-name', /^reel-skeleton-pulse/);
+          await page.emulateMedia({ reducedMotion: 'reduce' });
+          await expect(skeleton.locator('.reel-skeleton__avatar')).toHaveCSS('animation-name', 'none');
+          await page.screenshot({ path: test.info().outputPath(`loading-${width}-${height}.png`) });
+          await page.emulateMedia({ reducedMotion: 'no-preference' });
+          mediaGate.resolve();
+          await expect(reelLoading(page)).toHaveCount(0);
+          await expect.poll(() => stage.locator('video').evaluate((video: HTMLVideoElement) => !video.paused && video.readyState >= 3)).toBe(true);
+          const after = (await stage.boundingBox())!;
+          expect(after).toEqual(player);
+        } finally { mediaGate.resolve(); }
+      }
+    });
+  }
+}
+
+for (const restoreHistory of [false, true]) {
+  test(`Reel loading waits for a delayed Home anchor outside page one${restoreHistory ? ' after Close and Forward' : ''} and autoplays it`, async ({ page }) => {
+    await mockGallery(page, 'dark');
+    const clip = await readFile(new URL('./fixtures/feed-video.mp4', import.meta.url));
+    const details = deferred();
+    const detailRequested = deferred();
+    const restoredDetailRequested = deferred();
+    let detailRequests = 0;
+    let reelRequests = 0;
+    const media = deferred();
+    const mediaRequested = deferred();
+    const item = (id: number) => ({ ...panorama, id, mediaType: 'video', filename: `reel-${id}.mp4`,
+      width: 1080, height: 1920, previewUrl: '/previews/home.mp4' });
+    await page.route('**/previews/home.mp4', route => route.fulfill({ contentType: 'video/mp4', body: clip }));
+    await page.route('**/api/feed?*', route => route.fulfill({ json: { items: [item(8)], page: 1, limit: 24, total: 1, hasMore: false } }));
+    await page.route('**/api/reels?*', route => {
+      reelRequests++;
+      return route.fulfill({ json: { items: [1, 2, 3, 4, 5, 6].map(item), page: 1, limit: 6, total: 6, hasMore: false } });
+    });
+    await page.route('**/api/posts/8?*', async route => {
+      detailRequests++;
+      if (detailRequests === 1) detailRequested.resolve();
+      else restoredDetailRequested.resolve();
+      await details.promise;
+      await route.fulfill({ json: { ...item(8), previewUrl: '/previews/anchor.mp4' } });
+    });
+    await page.route('**/previews/anchor.mp4', async route => {
+      mediaRequested.resolve();
+      await media.promise;
+      await route.fulfill({ contentType: 'video/mp4', body: clip });
+    });
+    try {
+      await page.goto('/');
+      const opener = page.locator('.feed-card__video-shell[role="button"]').first();
+      await expect(opener).toBeVisible();
+      await opener.click({ position: { x: 100, y: 120 } });
+      await detailRequested.promise;
+      if (restoreHistory) {
+        const sessionKey = await page.evaluate(() => history.state.reelSessionKey);
+        await page.getByRole('button', { name: 'Close', exact: true }).click();
+        await expect(page).toHaveURL('/');
+        await page.goForward();
+        await expect(page).toHaveURL(/\/reels\/8\?from=home/);
+        await restoredDetailRequested.promise;
+        expect(await page.evaluate(() => history.state.reelSessionKey)).toBe(sessionKey);
+        expect(reelRequests).toBe(1);
+      }
+      // Allow the first-page media to finish; it must not complete this transition.
+      await page.waitForTimeout(500);
+      await expect(reelLoading(page)).toHaveCount(1);
+      expect(await page.locator('.reel-deck video').evaluateAll(videos => videos.some(video => !(video as HTMLVideoElement).paused))).toBe(false);
+      details.resolve();
+      await mediaRequested.promise;
+      const anchor = page.locator('[data-reel-id="8"] video');
+      await expect.poll(() => anchor.evaluate((video: HTMLVideoElement) => video.readyState)).toBe(0);
+      await expect(reelLoading(page)).toHaveCount(1);
+      expect(await page.locator('.reel-deck video').evaluateAll(videos => videos.some(video => !(video as HTMLVideoElement).paused))).toBe(false);
+      media.resolve();
+      await expect(reelLoading(page)).toHaveCount(0);
+      await expect.poll(() => anchor.evaluate((video: HTMLVideoElement) => !video.paused && video.readyState >= 3)).toBe(true);
+    } finally { details.resolve(); media.resolve(); }
+  });
+}
+
+for (const originalFails of [false, true]) {
+  test(`Reel loading handles real legacy preview 404, original fails=${originalFails}`, async ({ page }) => {
+    await mockGallery(page, 'dark');
+    const clip = await readFile(new URL('./fixtures/feed-video.mp4', import.meta.url));
+    const original = deferred();
+    const originalRequested = deferred();
+    let originalRequests = 0;
+    await page.route('**/api/reels?*', route => route.fulfill({ json: { items: [{ ...panorama, id: 8,
+      mediaType: 'video', filename: 'missing.mp4', width: 1080, height: 1920, previewUrl: '/previews/missing.mp4'
+    }], page: 1, limit: 6, total: 1, hasMore: false } }));
+    await page.route('**/previews/missing.mp4', route => route.fulfill({ status: 404, body: '' }));
+    await page.route('**/api/originals/8', async route => {
+      originalRequests++;
+      originalRequested.resolve();
+      await original.promise;
+      await route.fulfill(originalFails ? { status: 404, body: '' } : { contentType: 'video/mp4', body: clip });
+    });
+    try {
+      await page.goto('/reels/8');
+      await originalRequested.promise;
+      await expect(reelLoading(page)).toHaveCount(1);
+      original.resolve();
+      await expect(reelLoading(page)).toHaveCount(0);
+      if (originalFails) {
+        await expect(page.getByRole('alert')).toHaveText('This video could not be played.');
+        const requestsBeforeRetry = originalRequests;
+        await page.getByRole('button', { name: 'Retry playback', exact: true }).click();
+        await expect.poll(() => originalRequests).toBeGreaterThan(requestsBeforeRetry);
+        await expect(page.getByRole('alert')).toBeVisible();
+      } else {
+        await expect.poll(() => page.locator('.reel-deck video').evaluate((video: HTMLVideoElement) => !video.paused && video.readyState >= 3)).toBe(true);
+      }
+    } finally { original.resolve(); }
+  });
+}
+
+
+test('Reel loading exposes streaming failures and retries the real endpoint', async ({ page }) => {
+  await mockGallery(page, 'dark');
+  await page.route('**/api/reels?*', route => route.fulfill({ json: {
+    items: [{ ...panorama, id: 8, mediaType: 'video', width: 1080, height: 1920,
+      videoPlaybackUrl: '/api/videos/8/playback' }], page: 1, limit: 6, total: 1, hasMore: false
+  } }));
+  let requests = 0;
+  await page.route('**/api/videos/8/playback', route => {
+    requests++;
+    return route.fulfill({ status: 404, json: { message: 'Unavailable' } });
+  });
+  await page.goto('/reels/8');
+  await expect(page.getByRole('alert')).toHaveText('This video could not be played.');
+  await expect(reelLoading(page)).toHaveCount(0);
+  const before = requests;
+  await page.getByRole('button', { name: 'Retry playback', exact: true }).click();
+  await expect.poll(() => requests).toBeGreaterThan(before);
+  await expect(page.getByRole('alert')).toBeVisible();
+});

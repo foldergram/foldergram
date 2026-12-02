@@ -25,6 +25,7 @@ yourself.
 | `DATA_DIR` | unset | Optional alias that falls back into `DATA_ROOT` resolution when `DATA_ROOT` is absent. |
 | `GALLERY_ROOT` | `DATA_ROOT/gallery` | Primary media root. Add other locations in **Settings → Sources**. |
 | `GALLERY_EXCLUDED_FOLDERS` | unset | Comma-separated folder exclusion rules. Names match anywhere in the gallery tree; values with a slash match one exact path relative to each local source root. |
+| `GALLERY_WATCH_ENABLED` | `false` | Opt in to automatic filesystem scans in development after a manual scan or rebuild. Must be `true` or `false`; ignored in production. |
 | `DB_DIR` | `./data/db` | SQLite directory. Database file is `gallery.sqlite`, and startup Dbmate migrations run against it automatically when the directory is available. |
 | `THUMBNAILS_DIR` | `./data/thumbnails` | Generated thumbnail output root. |
 | `PREVIEWS_DIR` | `./data/previews` | Generated preview output root. |
@@ -37,7 +38,7 @@ yourself.
 | `HEIC_ENABLED` | unset | Optional override for experimental local HEIC/HEIF imports. Either `true` or `false` takes precedence over the saved setting and locks the toggle. |
 | `DERIVATIVE_MODE` | `eager` | Generate derivatives during scans or lazily on the first protected derivative request. |
 | `LOG_VERBOSE` | `0` | Truthy values are `1`, `true`, `yes`, and `on`. |
-| `SCAN_MEDIA_ERROR_MODE` | `skip` | `skip` reports supported-media scan failures and continues. `fail` aborts on the first such error. |
+| `SCAN_MEDIA_ERROR_MODE` | `skip` | `skip` reports media and subtree directory-read failures and continues. `fail` aborts on the first such error. Source-root read failures always stop the scan. |
 | `SCAN_DISCOVERY_CONCURRENCY` | `4` | Discovery concurrency, validated from `1` to `32`. |
 | `SCAN_DERIVATIVE_CONCURRENCY` | `4` | Derivative concurrency, validated from `1` to `32`. |
 | `PUBLIC_DEMO_MODE` | `0` | Blocks API writes for read-only demos. Streaming can still open and close playback sessions. |
@@ -151,13 +152,33 @@ require moving the database with it.
 
 ## Access protection configuration
 
-Shared-password protection is **not** configured in `.env`.
+Password protection can be enabled in Settings, or initialized once before HTTP startup using `INITIAL_ADMIN_PASSWORD` (or `INITIAL_ADMIN_PASSWORD_FILE` for a Docker secret):
 
-Instead:
+```dotenv
+INITIAL_ADMIN_PASSWORD=replace-with-a-strong-unique-password
+# Or use a Docker secret instead (never both):
+# INITIAL_ADMIN_PASSWORD_FILE=/run/secrets/foldergram_admin_password
+```
 
-- enable it from the Settings page
-- Foldergram stores the password hash and session metadata in SQLite `app_settings`
-- deleting or replacing the SQLite database resets the configured password protection state
+An unset or empty `INITIAL_ADMIN_PASSWORD` keeps existing passwordless behavior. A non-empty password must be 8–256 characters. The file option accepts a UTF-8 secret, with one trailing line ending removed. Both populated options together, an invalid password, unreadable secret, or failed initialization stop startup before HTTP listens. A configured password enables protection for new and existing passwordless installations, but never replaces an existing admin password. Foldergram stores only its salted hash and session metadata in SQLite `app_settings`, and passwords can be changed through Settings. Restarting or removing the variable does not change existing stored credentials. To intentionally disable password protection, first remove both variables, restart, then disable it in Settings. While either variable is configured, Settings refuses to disable protection so hosted deployments cannot accidentally become public. Protect your `.env` and deployment secrets from other users; for publicly hosted instances prefer the file option, and use HTTPS.
+
+Deleting or replacing the SQLite database resets stored credentials. Preserve persistent database storage across container upgrades. A database directory that cannot be prepared now prevents startup rather than opening an in-memory database; an empty but writable directory can still be treated as a new installation.
+
+For a Docker Compose named secret, create a UTF-8 file (for example `./secrets/admin_password`), restrict file access, and configure:
+
+```yaml
+services:
+  foldergram:
+    environment:
+      INITIAL_ADMIN_PASSWORD_FILE: /run/secrets/foldergram_admin_password
+    secrets:
+      - foldergram_admin_password
+secrets:
+  foldergram_admin_password:
+    file: ./secrets/admin_password
+```
+
+Merge these sections into your existing Compose file rather than replacing its other settings. The secret must be a regular file of at most 1024 bytes; one trailing LF or CRLF is accepted. Empty, unreadable, oversized or malformed secrets stop startup. If using `INITIAL_ADMIN_PASSWORD` directly in Compose, remember that `$` triggers Compose variable interpolation (use `$$` for a literal dollar sign in an inline value). Never commit the secret or put it in an image layer. A configured initial password is not required after initialization; if the secret is removed from the deployment environment, the saved password remains active.
 
 The built-in auth model is a small role-based password gate for one app
 instance, not a multi-user account system.
@@ -251,19 +272,35 @@ This works alongside both rule sources without changing them. The marker name
 is fixed: there is no environment variable or Settings control to configure it,
 and the file contents are ignored. A marker directly in `GALLERY_ROOT` is ignored.
 
-In development mode, adding or removing a marker requests a debounced full scan,
+With development watching enabled (`GALLERY_WATCH_ENABLED=true`), adding or
+removing a marker requests a debounced full scan,
 as does replacing a marker with a symlink or replacing a symlink with a regular
 marker file. Content-only changes do not request a scan.
 In Docker or other production deployments, run a manual full scan after changing
 markers. See [How It Works](./how-it-works#excluding-a-subtree-with-nofoldergram)
 for stories, carousel posts, and restoration behavior.
 
+## Download button visibility
+
+In **Settings → General Settings**, use **Show download buttons** and then
+**Save changes** to show or hide the original-file download buttons in the Home
+feed, post viewer, Reels, and stories. The setting defaults to enabled and is
+stored in SQLite as `library.allow_downloads`. It needs no restart or scan;
+other open browsers pick it up when their app status refreshes. There is no
+environment override. Existing source restrictions still apply when it is on.
+
+This controls the buttons only. Hiding them does not block original-file URLs,
+the **Open original file** action, or originals used for viewing and playback.
+It does not prevent visitors from copying media. Folder-share permissions remain
+separate; this setting does not grant shares access to library originals. See
+[Security](./security.md#download-button-visibility).
+
 ## Settings sections
 
 The Settings sidebar is split into:
 
 - `Scan & Library` for manual scans, thumbnail rebuilds, and library-index rebuilds
-- `General Settings` for app language, Home/Reels defaults, default folder order, nested folder title format, stories and carousel folder modes, excluded folders, and save-and-scan notices tied to those app-wide rules
+- `General Settings` for app language, Home/Reels defaults, default folder order, nested folder title format, stories and carousel folder modes, download button visibility, excluded folders, and save-and-scan notices tied to those app-wide rules
 - `Places` for offline GeoNames preparation status and place-assignment rebuilds
 - `Security & Access` for admin, viewer, and public-mode controls
 - `System Status` for storage, index, and last-scan details
@@ -313,8 +350,10 @@ variable.
 - `DB_DIR`, `THUMBNAILS_DIR`, and `PREVIEWS_DIR` must be writable.
 - `<DATA_ROOT>/scan-errors` is created on demand and must be writable when skip mode produces scan reports.
 
-When `DB_DIR` cannot be created or written, Foldergram logs the reason, skips
-Dbmate for that process, and falls back to an in-memory SQLite database.
+When `DB_DIR` cannot be prepared, Foldergram refuses startup rather than
+running with an empty in-memory database. SQLite open/migration errors also
+prevent startup. A missing database file in a writable directory still creates
+a fresh installation, so preserve the original database and its volume mounts.
 
 Foldergram normalizes path separators so the same rules work with POSIX-style and
 Windows-style paths.
@@ -373,6 +412,9 @@ Behavior:
 
 - `skip` is the default
 - `skip` reports supported-media failures during stat, metadata, derivative generation, and derivative-migration repair work, then continues scanning the rest of the library
+- directory read failures below a source root also report an error and skip that subtree; its existing indexed media, avatars, and folder scan state are preserved while readable sibling folders continue through indexing and derivative generation
+- story capsules and carousel post directories are skipped independently; incomplete discovery defers carousel history transfers and keeps a carousel folder-mode change pending until a later complete directory scan
+- a source-root read failure always stops the scan; unreadable content can be retried on the next scan
 - scans with skipped media finish as `completed_with_errors` instead of `completed`
 - admin-facing scan details keep a short sample in SQLite and point to the full per-run report under `<DATA_ROOT>/scan-errors/`
 - `fail` preserves fail-fast behavior for those same scan-time media errors

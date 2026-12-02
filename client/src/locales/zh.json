@@ -94,6 +94,10 @@
       "label": "在桌面端显示推荐文件夹",
       "description": "在宽屏上于首页旁显示推荐文件夹。关闭后，动态流将获得更多空间。"
     },
+    "justifiedAlbumGrid": {
+      "label": "相册等高布局",
+      "description": "保留相册和应用文件夹中照片的原始宽高比，而不是将它们裁剪成统一的网格。"
+    },
     "fitTallMedia": {
       "label": "将竖向媒体适配屏幕",
       "description": "仅缩小高度超出桌面窗口的媒体。无论是否显示推荐文件夹均可使用。"
@@ -127,6 +131,12 @@
     "description": "管理 Foldergram 中显示的本地文件夹和 Immich 媒体库。",
     "connect": "连接来源",
     "connectImmich": "连接 Immich",
+    "immichImageQuality": {
+      "label": "首页动态图片质量",
+      "standard": "标准（默认）",
+      "high": "高质量",
+      "description": "高质量模式在首页动态中加载静态照片预览，必要时回退到缩略图。预览会占用更多带宽和缓存空间。"
+    },
     "syncNow": "立即同步",
     "edit": "编辑",
     "local": {
@@ -449,6 +459,11 @@
         "enabledDescription": "旧版模式已启用。carousels 文件夹仍是普通应用文件夹。",
         "disabledDescription": "轮播模式已启用。AppFolder/carousels 的每个直接子文件夹会成为一篇帖子。"
       },
+      "allowDownloads": {
+        "label": "显示下载按钮",
+        "toggleLabel": "切换下载按钮",
+        "description": "显示用于下载原始图片和视频的按钮。隐藏这些按钮不会阻止访问原始文件，也无法防止复制媒体。"
+      },
       "excludedFolders": {
         "label": "排除的源文件夹",
         "description": "按名称或图库根目录下的精确相对路径跳过匹配文件夹。隐藏路径和应用管理的存储仍会自动排除。",
@@ -499,11 +514,13 @@
         "reelsSaved": "短片现在会以 {label} 打开。",
         "folderOrderSaved": "应用文件夹现在会以 {label} 打开。",
         "nestedFolderTitleSaved": "嵌套应用文件夹现在使用 {label}。",
+        "allowDownloadsSaved": "下载按钮的显示设置已保存。",
         "parts": {
           "appLanguage": "应用语言",
           "excludedFolders": "排除文件夹",
           "storiesFolderHandling": "stories 文件夹行为",
           "carouselsFolderHandling": "轮播文件夹处理",
+          "allowDownloads": "下载按钮",
           "homeFeedDefault": "首页动态默认项",
           "reelsFeedDefault": "短片默认项",
           "appFolderOrder": "应用文件夹顺序",
@@ -755,6 +772,7 @@
         "buttonLoading": "关闭中...",
         "buttonIdle": "关闭管理员密码",
         "signOut": "退出登录",
+        "initialPasswordConfigured": "请移除初始管理员密码环境变量或密钥文件配置并重启 Foldergram，然后才能关闭密码保护。",
         "signOutError": "无法退出登录。",
         "missingCurrent": "请输入当前密码以关闭保护。",
         "success": "管理员密码已关闭。",

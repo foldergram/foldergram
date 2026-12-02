@@ -83,11 +83,12 @@ needs `pnpm dev:docs`.
 ## Refresh the development gallery
 
 After adding or moving test media, open **Settings → Scan & Library** and run
-**Scan for changes**.
+**Scan for changes**. Gallery watching is off by default.
 
-In development, the gallery watcher starts after an admin scan or rebuild.
-Directory additions and removals trigger a full scan; ordinary file changes
-use an incremental scan. Production does not start the watcher.
+To scan automatically during development, set `GALLERY_WATCH_ENABLED=true` in
+`.env` and restart the server. The watcher starts after an admin scan or
+rebuild. Directory additions and removals trigger a full scan; ordinary file
+changes use an incremental scan. Production does not start the watcher.
 
 Use a disposable gallery when testing scans, rebuilds, source removal, or file
 deletion. These actions can change indexed state or remove files.

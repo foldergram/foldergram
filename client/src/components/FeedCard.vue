@@ -102,6 +102,7 @@
     >
       <ResilientImage
         :src="homeImageSrc"
+        :fallback-src="homeImageFallback"
         :alt="item.filename"
         loading="lazy"
         :retry-while="appStore.isScanning"
@@ -271,7 +272,7 @@
         </div>
         <div class="flex items-center gap-[0.65rem]">
           <a
-            v-if="isHomeContext && item.originalDownloadsAllowed !== false"
+            v-if="isHomeContext && appStore.allowDownloads && item.originalDownloadsAllowed !== false"
             class="inline-flex items-center justify-center w-8 h-8 border-0 bg-transparent cursor-pointer color-inherit transition-[opacity,transform] duration-180 hover:opacity-72 hover:-translate-y-px"
             :href="downloadOriginalMediaUrl"
             download
@@ -655,7 +656,20 @@ function observeMediaFrameWidth() {
 
 watch([feedCardElement, isHomeContext, () => props.fitTallMedia], observeMediaFrameWidth, { flush: 'post' });
 
-const homeImageSrc = computed(() => (props.item.isAnimated ? props.item.previewUrl : props.item.thumbnailUrl));
+const prefersHighQualityHomeImage = computed(() =>
+  isHomeContext.value && props.item.sourceKind === 'immich' && props.item.mediaType === 'image' &&
+  !props.item.isAnimated && props.item.homeFeedImageQuality === 'high'
+);
+const homeImageSrc = computed(() => props.item.isAnimated
+  ? props.item.previewUrl
+  : prefersHighQualityHomeImage.value
+    ? props.item.previewUrl || props.item.thumbnailUrl
+    : props.item.thumbnailUrl
+);
+const homeImageFallback = computed(() => prefersHighQualityHomeImage.value && props.item.previewUrl
+  ? props.item.thumbnailUrl
+  : null
+);
 const activeMediaImageId = computed(() =>
   isCarousel.value
     ? props.item.mediaItems?.[carouselIndex.value]?.imageId ?? props.item.id

@@ -4,10 +4,11 @@ import { appSettingsRepository, imageRepository, folderRepository, postRepositor
 import { HEIC_IMPORT_ENABLED_SETTING_KEY } from '../constants/app-setting-keys.js';
 import { getHeicImportSetting } from '../services/heic/import-setting.js';
 import express from 'express';
+import { appConfig } from '../config/env.js';
 import { getAppearance, saveAppearance, saveAppearanceTheme } from '../services/appearance-service.js';
 import { z } from 'zod';
 
-import { AUTH_PASSWORD_MAX_LENGTH, AUTH_PASSWORD_MIN_LENGTH, authService } from '../services/auth-service.js';
+import { AUTH_PASSWORD_MAX_LENGTH, AUTH_PASSWORD_MIN_LENGTH, InitialPasswordConfiguredError, authService } from '../services/auth-service.js';
 import {
   FOLDER_SHARE_PASSWORD_MAX_LENGTH,
   FOLDER_SHARE_PASSWORD_MIN_LENGTH,
@@ -119,6 +120,9 @@ const nestedFolderTitleFormatBodySchema = z.object({
 });
 const storiesModeBodySchema = z.object({
   treatStoriesAsFolders: z.boolean()
+});
+const allowDownloadsBodySchema = z.object({
+  allowDownloads: z.boolean()
 });
 const excludedFoldersBodySchema = z.object({
   rules: z.array(z.string()).default([])
@@ -496,7 +500,16 @@ router.delete('/auth/password', authRateLimiter, (request, response) => {
     return;
   }
 
-  const auth = authService.disable();
+  let auth;
+  try {
+    auth = authService.disable();
+  } catch (error) {
+    if (error instanceof InitialPasswordConfiguredError) {
+      response.status(409).json({ code: error.code, message: error.message });
+      return;
+    }
+    throw error;
+  }
   authService.clearAuthenticatedSession(response, request);
   response.json({
     ok: true,
@@ -623,6 +636,15 @@ router.put(
   (request, response) => {
     const body = storiesModeBodySchema.parse(request.body);
     response.json(galleryService.setTreatStoriesAsFolders(body.treatStoriesAsFolders));
+  }
+);
+
+router.put(
+  '/admin/settings/allow-downloads',
+  requireCapability('canAccessSettings', 'Admin access is required.'),
+  (request, response) => {
+    const body = allowDownloadsBodySchema.parse(request.body);
+    response.json(galleryService.setAllowDownloads(body.allowDownloads));
   }
 );
 
