@@ -35,21 +35,18 @@ class StorageService {
     }
 
     const databaseDirectory = this.ensureDirectory(appConfig.dbDir, 'Database directory');
+    if (!databaseDirectory.available) {
+      throw new Error(`Database storage unavailable; refusing to start: ${databaseDirectory.reason}`);
+    }
     const libraryAvailability = this.checkLibraryAvailability();
 
     this.state = {
       libraryAvailable: libraryAvailability.available,
       reason: libraryAvailability.reason,
-      usingInMemoryDatabase: !databaseDirectory.available,
-      databasePath: databaseDirectory.available ? appConfig.databasePath : ':memory:'
+      usingInMemoryDatabase: false,
+      databasePath: appConfig.databasePath
     };
     this.prepared = true;
-
-    if (!databaseDirectory.available) {
-      log.info('Configured database directory is unavailable; using in-memory SQLite', {
-        reason: databaseDirectory.reason
-      });
-    }
 
     if (!libraryAvailability.available) {
       log.info('Configured library storage is unavailable', {

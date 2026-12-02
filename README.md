@@ -93,6 +93,12 @@ before. [See how to switch existing videos](docs/media-processing.md#switch-exis
 
 ## Installation
 
+### One-click hosting with InstaPods
+
+Prefer a hosted setup? You can deploy Foldergram directly on InstaPods.
+
+[![Deploy on InstaPods](https://instapods.com/deploy-button.svg)](https://app.instapods.com/dashboard/pods/create?app=foldergram&ref=foldergram)
+
 ### 🐳 The Easy Way (Docker - Recommended)
 
 This is the recommended path for most users. It uses the pre-built GitHub Container Registry (GHCR) image.
@@ -277,6 +283,8 @@ demand and must be writable when skip mode produces scan reports.
 | `GALLERY_WATCH_ENABLED`       | `false`             | Opt in to automatic gallery scans in development after a manual scan or rebuild. Production never watches. |
 | `SCAN_DISCOVERY_CONCURRENCY`  | `4`                 | Folder discovery concurrency.                                             |
 | `SCAN_DERIVATIVE_CONCURRENCY` | `4`                 | Derivative generation concurrency.                                        |
+| `INITIAL_ADMIN_PASSWORD`     | empty               | Optional first-time admin password; never replaces a saved password.     |
+| `INITIAL_ADMIN_PASSWORD_FILE` | empty               | Optional path to a Docker secret containing the initial admin password.  |
 | `PUBLIC_DEMO_MODE`            | `0`                 | Blocks library changes in public demos and allows video playback.        |
 | `CSRF_TRUSTED_ORIGINS`        | empty               | Comma-separated extra browser origins allowed for mutating API requests.  |
 
@@ -295,6 +303,8 @@ image.
 For the default Docker Compose setup, runtime variables are defined in
 [`docker-compose.yml`](docker-compose.yml). The source-install `.env` file is
 not read directly by the container.
+
+To protect a new Docker or managed-hosting installation before HTTP startup, set `INITIAL_ADMIN_PASSWORD` in the container environment, or use `INITIAL_ADMIN_PASSWORD_FILE` with a mounted Docker secret. Never set both. The password is hashed and stored in SQLite; subsequent restarts do not overwrite a password changed in Settings. Empty or absent values preserve passwordless installs, while invalid configured values stop startup. Disabling protection in Settings is blocked while either initial-password option remains configured. Remove it and restart before deliberately disabling protection. See [Configuration](docs/configuration.md#access-protection-configuration) for a complete Docker Compose named-secret example and [Security](docs/security.md#password-protection) for details.
 
 ### Excluded Folders
 

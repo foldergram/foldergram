@@ -772,6 +772,7 @@
         "buttonLoading": "Disabling...",
         "buttonIdle": "Disable Admin Password",
         "signOut": "Sign Out",
+        "initialPasswordConfigured": "Remove the initial admin password environment variable or secret-file setting and restart Foldergram before disabling protection.",
         "signOutError": "Unable to sign out.",
         "missingCurrent": "Enter the current password to disable protection.",
         "success": "The admin password has been disabled.",

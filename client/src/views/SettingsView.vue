@@ -1513,6 +1513,7 @@ import {
   updateAllowDownloads
 } from '../api/gallery';
 import { SUPPORTED_LOCALES, type SupportedLocale } from '../locales';
+import { RequestError } from '../api/http';
 import ScanActivityContent from '../components/ScanActivityContent.vue';
 import { useAppStore } from '../stores/app';
 import { useAuthStore } from '../stores/auth';
@@ -2804,7 +2805,9 @@ async function disableAccessProtection() {
     viewerPasswordConfirmation.value = '';
     setAuthSuccess(t('settings.access.danger.success'));
   } catch (error) {
-    setAuthError(error instanceof Error ? error.message : t('settings.access.danger.error'));
+    setAuthError(error instanceof RequestError && error.code === 'INITIAL_PASSWORD_CONFIGURED'
+      ? t('settings.access.danger.initialPasswordConfigured')
+      : error instanceof Error ? error.message : t('settings.access.danger.error'));
   }
 }
 

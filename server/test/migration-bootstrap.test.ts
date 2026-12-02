@@ -911,19 +911,15 @@ THIS IS NOT VALID SQL;
     }
   });
 
-  it('keeps the in-memory fallback when the database directory is unavailable', async () => {
+  it('fails closed when the database directory is unavailable', async () => {
     vi.stubEnv('DB_DIR', path.join(tempRoot, 'occupied-file'));
     await fs.writeFile(path.join(tempRoot, 'occupied-file'), 'not-a-directory');
     vi.resetModules();
 
     const { runStartupMigrations } = await importMigrationModule();
-    const result = runStartupMigrations();
-
-    expect(result.usedInMemoryDatabase).toBe(true);
-    expect(result.databasePath).toBe(':memory:');
-
+    expect(() => runStartupMigrations()).toThrow(/Database storage unavailable/);
     const { databaseManager } = await importDatabaseModule();
-    expect(tableExists(databaseManager.connection, 'folders')).toBe(true);
+    expect(() => databaseManager.connection).toThrow(/Database storage unavailable/);
   });
 
   it('adds share_password_version to folders and creates folder_share_passwords in consolidated 000004 migration', async () => {

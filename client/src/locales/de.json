@@ -772,6 +772,7 @@
         "buttonLoading": "Wird deaktiviert...",
         "buttonIdle": "Admin-Passwort deaktivieren",
         "signOut": "Abmelden",
+        "initialPasswordConfigured": "Entferne die Umgebungsvariable oder die Secret-Datei für das anfängliche Admin-Passwort und starte Foldergram neu, bevor du den Schutz deaktivierst.",
         "signOutError": "Abmelden nicht möglich.",
         "missingCurrent": "Gib das aktuelle Passwort ein, um den Schutz zu deaktivieren.",
         "success": "Das Admin-Passwort wurde deaktiviert.",
