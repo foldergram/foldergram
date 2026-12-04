@@ -723,6 +723,16 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+.home-layout__stories .story-rail__button {
+  gap: 0.375rem;
+}
+
+.home-layout__stories .story-rail__label {
+  font-size: 0.75rem;
+  font-weight: 400;
+  line-height: 1rem;
+}
+
 @media (width > 768px) {
   .home-layout__header {
     row-gap: 1.5rem;
@@ -744,7 +754,6 @@ onUnmounted(() => {
   .home-layout__stories .story-rail__button {
     width: 5.625rem;
     min-width: 0;
-    gap: 0.03125rem;
   }
 
   .home-layout__stories .story-rail__ring,
@@ -754,7 +763,6 @@ onUnmounted(() => {
 
   .home-layout__stories .story-rail__label {
     max-width: 100%;
-    line-height: 1rem;
   }
 }
 </style>
