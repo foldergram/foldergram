@@ -329,9 +329,11 @@ gallery/
       another-photo.jpg
 ```
 
-Adding or removing a marker triggers a debounced full scan in development mode.
-In Docker and other production deployments, run a scan from `Settings -> Scan & Library`
-after changing a marker. Exclusion soft-deletes existing index records; removing
+With the opt-in development watcher active (`GALLERY_WATCH_ENABLED=true` after a
+manual scan or rebuild), adding or removing a marker requests a debounced full
+scan. Otherwise, including default development installs and Docker/other
+production deployments, run a full scan from `Settings -> Scan & Library` after
+changing a marker. Exclusion soft-deletes existing index records; removing
 the marker and scanning again restores them. Originals remain untouched, and
 derivatives follow the usual retention and cleanup rules.
 
